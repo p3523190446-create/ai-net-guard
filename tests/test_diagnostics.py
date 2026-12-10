@@ -60,6 +60,15 @@ def test_detect_proxy_processes() -> None:
     assert sr is True
     assert cv is False
 
+    widget_only = """
+    1929 /Applications/Clash Verge.app/Contents/MacOS/verge-mihomo
+    2328 /Applications/Shadowrocket.app/Contents/PlugIns/WidgetExtension.appex/Contents/MacOS/WidgetExtension
+    """
+    apps2, sr2, cv2 = detect_proxy_processes(widget_only)
+    assert apps2 == ["Clash Verge"]
+    assert sr2 is False
+    assert cv2 is True
+
 
 def test_evaluate_dead_port_fake_connection() -> None:
     state = ProxyState(

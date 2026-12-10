@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import os
 import subprocess
+import tempfile
 import time
 from collections import deque
 from dataclasses import asdict
@@ -15,9 +17,11 @@ from typing import Any
 from .antigravity_watchdog import AntigravityWatchdog
 from .config import (
     AppConfig,
+    get_cn_blocked_nodes_path,
     get_events_log_path,
     get_heal_history_path,
     get_ip_history_path,
+    load_allowed_nodes,
     load_config,
     save_config,
 )
@@ -28,7 +32,8 @@ from .diagnostics import (
     probe_single_target,
     run_full_diagnostics,
 )
-from .mihomo import MihomoClient, MihomoStatus
+from .mihomo import MihomoClient, MihomoStatus, node_exit_family, resolve_leaf_node
+from .speedtest import SpeedtestManager
 
 
 def send_macos_notification(title: str, body: str) -> None:
@@ -93,6 +98,9 @@ class NetworkMonitor:
             _load_jsonl(get_heal_history_path(), 200), maxlen=200
         )
         self.consecutive_failures: int = 0
+        self.cn_blocked_nodes: set[str] = self._load_cn_blocked_nodes()
+        self._was_domestic_offline: bool = False
+        self._stream_bad_families: dict[str, float] = {}
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
@@ -104,7 +112,83 @@ class NetworkMonitor:
             window_sec=self.config.ag_eof_window_sec,
             cooldown_sec=self.config.ag_heal_cooldown_sec,
             silent_heal=self.config.ag_silent_heal,
+            cn_threshold=self.config.ag_cn_threshold,
+            cn_heal_enabled=self.config.ag_cn_heal_enabled,
         )
+        self.speedtest = SpeedtestManager()
+
+    @staticmethod
+    def _load_cn_blocked_nodes() -> set[str]:
+        path = get_cn_blocked_nodes_path()
+        if not path.is_file():
+            return set()
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+        if not isinstance(raw, list):
+            return set()
+        return {item for item in raw if isinstance(item, str) and item.strip()}
+
+    def _save_cn_blocked_nodes(self) -> None:
+        path = get_cn_blocked_nodes_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(sorted(self.cn_blocked_nodes), ensure_ascii=False, indent=2) + "\n"
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as fh:
+                tmp_path = Path(fh.name)
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, path)
+        except OSError:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def clear_cn_blocked_nodes(self) -> int:
+        count = len(self.cn_blocked_nodes)
+        self.cn_blocked_nodes.clear()
+        self._save_cn_blocked_nodes()
+        self._add_event("info", f"已清空运行时 CN 地理封锁排除缓存（共 {count} 个节点）")
+        return count
+
+    def _active_quarantined_families(self, now_mono: float | None = None) -> set[str]:
+        now = time.monotonic() if now_mono is None else float(now_mono)
+        expired = [fam for fam, exp in self._stream_bad_families.items() if exp <= now]
+        for fam in expired:
+            del self._stream_bad_families[fam]
+        return set(self._stream_bad_families.keys())
+
+    def _quarantine_current_family(
+        self,
+        node_name: str,
+        ttl_sec: float = 1800.0,
+        now_mono: float | None = None,
+    ) -> str:
+        fam = node_exit_family(node_name)
+        if not fam:
+            return ""
+        now = time.monotonic() if now_mono is None else float(now_mono)
+        self._stream_bad_families[fam] = now + max(60.0, float(ttl_sec))
+        return fam
+
+    def _resolve_whitelist(self) -> tuple[set[str] | None, bool]:
+        """Load configured whitelist nodes; returns (None, False) if missing/empty."""
+        nodes = load_allowed_nodes(self.config.allowed_nodes_file)
+        if nodes:
+            return set(nodes), bool(self.config.strict_whitelist)
+        return None, False
 
     def _add_event(self, level: str, message: str) -> None:
         ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -216,6 +300,10 @@ class NetworkMonitor:
             "ag_heal_cooldown_sec",
             "ag_silent_heal",
             "ag_log_path",
+            "ag_cn_threshold",
+            "ag_cn_heal_enabled",
+            "allowed_nodes_file",
+            "strict_whitelist",
         ):
             if field in updates and updates[field] is not None:
                 setattr(self.config, field, updates[field])
@@ -226,7 +314,10 @@ class NetworkMonitor:
             cooldown_sec=self.config.ag_heal_cooldown_sec,
             silent_heal=self.config.ag_silent_heal,
             log_path=self.config.ag_log_path,
+            cn_threshold=self.config.ag_cn_threshold,
+            cn_heal_enabled=self.config.ag_cn_heal_enabled,
         )
+        self.speedtest = SpeedtestManager()
         save_config(self.config)
         self._add_event("info", "已保存监控配置")
         return self.config
@@ -299,6 +390,7 @@ class NetworkMonitor:
             if not domestic_ok:
                 is_critical_issue = False
                 self.consecutive_failures = 0
+                self._was_domestic_offline = True
                 self._add_event("info", "本机基础网络/国内直连不通，原地等待，不瞎切代理节点")
             elif not proxy_active:
                 is_critical_issue = False
@@ -308,6 +400,15 @@ class NetworkMonitor:
                 if last_msg != off_msg:
                     self._add_event("info", off_msg)
             else:
+                if self._was_domestic_offline:
+                    self._was_domestic_offline = False
+                    if mihomo_status.connected:
+                        await client.close_all_connections()
+                        self.ag_watchdog.suppress_after_flush(grace_sec=20.0)
+                        self._add_event(
+                            "ok",
+                            "基础网络断线已恢复，已自动清理 Clash 残留半开连接（保持原节点不变）",
+                        )
                 is_critical_issue = (
                     (failed_core_count >= min_fail)
                     or report.exit_check.restricted_region
@@ -340,12 +441,19 @@ class NetworkMonitor:
                 else:
                     self._notify_with_cooldown("broken", "AI NetGuard 检测到网络故障", report.summary)
                     if mihomo_status.connected:
+                        allowed_nodes, strict_wl = self._resolve_whitelist()
                         ok, msg, best_node = await client.test_and_select_best(
-                            preferred_group=mihomo_status.active_group or self.config.mihomo_group
+                            preferred_group=mihomo_status.active_group or self.config.mihomo_group,
+                            allowed_nodes=allowed_nodes,
+                            excluded_nodes=set(self.cn_blocked_nodes),
+                            excluded_families=self._active_quarantined_families(),
+                            strict_whitelist=strict_wl,
+                            close_connections=True,
                         )
                         self._add_event("ok" if ok else "warn", f"自动自愈：{msg}")
                         if ok:
                             healed_by_probe = True
+                            self.ag_watchdog.suppress_after_flush(grace_sec=20.0)
                             self._record_auto_heal("AI 多点彻底不可用", best_node)
                             self._notify_with_cooldown(
                                 "healed",
@@ -369,7 +477,18 @@ class NetworkMonitor:
                     "info",
                     f"Antigravity 近期出现流式断流（{ag_poll['recent_eof_count']}/{self.ag_watchdog.eof_threshold} 次），持续观察暂不切节点",
                 )
+            if ag_poll["new_cn_hits"] > 0 and not ag_poll["should_heal"]:
+                self._add_event(
+                    "info",
+                    f"Antigravity 检测到 CN 地理限制信号（{ag_poll['recent_cn_count']}/{self.ag_watchdog.cn_threshold} 次），持续观察暂不切节点",
+                )
             if trigger_auto_heal and self.config.auto_heal and ag_poll["should_heal"]:
+                if ag_poll.get("heal_trigger") == "geo_cn" and self.latest_mihomo.current_node:
+                    bad_node = self.latest_mihomo.current_node
+                    if bad_node not in self.cn_blocked_nodes:
+                        self.cn_blocked_nodes.add(bad_node)
+                        self._save_cn_blocked_nodes()
+                        self._add_event("warn", f"已将节点 [{bad_node}] 加入 CN 地理封锁排除缓存")
                 if not (domestic_ok and proxy_active):
                     self._add_event("info", "基础网络或系统代理未就绪，暂缓执行 Antigravity 自动切节点")
                 elif healed_by_probe:
@@ -419,8 +538,17 @@ class NetworkMonitor:
             self.ag_watchdog.mark_healed(ok=False, message=err)
             return {"ok": False, "message": err, "selected_node": None, "reason": reason}
 
+        if status.current_node:
+            self._quarantine_current_family(status.current_node, ttl_sec=900.0)
+
+        allowed_nodes, strict_wl = self._resolve_whitelist()
         ok, msg, best_node = await client.test_and_select_best(
-            preferred_group=status.active_group or self.config.mihomo_group
+            preferred_group=status.active_group or self.config.mihomo_group,
+            allowed_nodes=allowed_nodes,
+            excluded_nodes=set(self.cn_blocked_nodes),
+            excluded_families=self._active_quarantined_families(),
+            strict_whitelist=strict_wl,
+            close_connections=True,
         )
         self._add_event("ok" if ok else "warn", f"Antigravity 防空转自愈（{reason}）：{msg}")
         self.ag_watchdog.mark_healed(ok=ok, message=msg, selected_node=best_node)
@@ -459,11 +587,17 @@ class NetworkMonitor:
                 self._add_event("warn", f"手动触发自愈失败：{status.error}")
                 return {"ok": False, "message": status.error, "selected_node": None}
 
+            allowed_nodes, strict_wl = self._resolve_whitelist()
             ok, msg, best_node = await client.test_and_select_best(
-                preferred_group=status.active_group or self.config.mihomo_group
+                preferred_group=status.active_group or self.config.mihomo_group,
+                allowed_nodes=allowed_nodes,
+                excluded_nodes=set(self.cn_blocked_nodes),
+                strict_whitelist=strict_wl,
+                close_connections=True,
             )
             self._add_event("ok" if ok else "warn", f"手动一键切换：{msg}")
             if ok:
+                self.ag_watchdog.suppress_after_flush(grace_sec=20.0)
                 self.consecutive_failures = 0
                 self.latest_report = await run_full_diagnostics(
                     self.config.proxy_url, custom_sites=self.config.custom_sites
@@ -496,6 +630,136 @@ class NetworkMonitor:
         items = await client.get_connections(limit=25)
         return {"ok": True, "connections": items}
 
+    async def flush_connections(self, reason: str = "手动清理残留连接") -> dict[str, Any]:
+        """Drop stale Clash sockets without switching the active exit node."""
+        async with self._lock:
+            client = self._mihomo_client()
+            status = await client.get_status(preferred_group=self.config.mihomo_group)
+            if not status.connected:
+                err = status.error or "未检测到 Clash/Mihomo 控制端口"
+                self._add_event("warn", f"清理残留连接失败（{reason}）：{err}")
+                return {"ok": False, "message": err, "current_node": "", "reason": reason}
+            ok = await client.close_all_connections()
+            if ok:
+                self.ag_watchdog.suppress_after_flush(grace_sec=20.0)
+            msg = (
+                f"已清理 Clash 残留半开连接（保持节点 {status.current_node} 不变）"
+                if ok
+                else "调用 Mihomo DELETE /connections 失败"
+            )
+            self._add_event("ok" if ok else "warn", f"{msg} · {reason}")
+            return {
+                "ok": ok,
+                "message": msg,
+                "current_node": status.current_node,
+                "reason": reason,
+            }
+
+    async def diagnose_antigravity(self) -> dict[str, Any]:
+        """Run a point-to-point 4-layer diagnosis for stuck Antigravity long conversations."""
+        if self.latest_report is None:
+            await self.check_once(trigger_auto_heal=False)
+        report = self.latest_report
+        assert report is not None
+
+        client = self._mihomo_client()
+        mihomo_status, proxies_map, all_conns = await asyncio.gather(
+            client.get_status(preferred_group=self.config.mihomo_group),
+            client.fetch_proxies_map(),
+            client.get_connections(limit=60),
+        )
+        log_summary = self.ag_watchdog.inspect_recent_log(max_lines=500)
+
+        ag_hosts = ("googleapis.com", "antigravity.google", "aicode.googleapis.com")
+        ag_connections = [
+            c
+            for c in all_conns
+            if any(h in str(c.get("host") or "").lower() for h in ag_hosts)
+        ]
+
+        current_node = mihomo_status.current_node
+        current_leaf = (
+            resolve_leaf_node(proxies_map, current_node)
+            if proxies_map and current_node
+            else current_node
+        )
+        leaf_meta = proxies_map.get(current_leaf) if proxies_map and current_leaf else {}
+        current_protocol = str(leaf_meta.get("type") or "") if isinstance(leaf_meta, dict) else ""
+
+        by_key = {p.key: p for p in report.probes}
+        domestic_ok = (
+            by_key["deepseek_direct"].ok if "deepseek_direct" in by_key else not report.domestic_ip.error
+        ) or report.domestic_ip.reachable
+        proxy_active = (
+            report.proxy_state.port_listening
+            and bool(report.proxy_state.effective_proxy_url)
+            and not report.proxy_state.shadowrocket_active
+        )
+        has_heavy_upload = any(
+            "daily-cloudcode-pa.googleapis.com" in str(c.get("host") or "").lower()
+            and int(c.get("upload") or 0) >= 5 * 1024 * 1024
+            for c in ag_connections
+        )
+
+        if not domestic_ok or not proxy_active or log_summary["oauth_error_count"] >= 3:
+            diagnosis_layer = "layer3_base_net_or_proxy_cfg"
+            if report.proxy_state.shadowrocket_active:
+                recommended_action = "检测到误走小火箭 (1082)，请切回 Clash Verge (7897) 并清理残留连接"
+            elif not domestic_ok:
+                recommended_action = "本机基础网络/国内直连不通，等待热点/Wi-Fi恢复后调用 POST /api/antigravity/flush-connections"
+            elif not proxy_active:
+                recommended_action = "Clash Verge 系统代理或端口 7897 未就绪，检查代理开关后重试"
+            else:
+                recommended_action = (
+                    "日志近期出现多次 oauth2 token 刷新 EOF，先执行 POST /api/antigravity/flush-connections "
+                    "清掉半开连接；若仍不通再调用 POST /api/antigravity/recover"
+                )
+        elif (
+            log_summary["stream_retry_count"] > 0
+            or log_summary["terminal_error_count"] > 0
+            or log_summary["cn_hit_count"] > 0
+            or report.overall_status in ("broken", "degraded")
+            or (current_protocol.lower() == "vless" and has_heavy_upload and report.overall_status != "healthy")
+        ):
+            diagnosis_layer = "layer1_proxy_stream"
+            recommended_action = (
+                "检测到长流传输错误或代理出口降级，立即调用 POST /api/antigravity/recover 切换至干净 AnyTLS 节点并清旧连接；"
+                "若目标长对话已进入退避等待，只对原会话点一次 Stop → 发「继续」即可原地解锁"
+            )
+        elif log_summary["resumed_conversations_events"] > 0:
+            diagnosis_layer = "layer2_compact_or_zombie"
+            recommended_action = (
+                "网络与流式日志均正常，但近期发生过服务重启续跑，疑似会话假死/压缩卡住；"
+                "请查 ConversationService/ListConversations，对卡住的 RUN_STATE_RUNNING 原会话点一次 Stop → 原地发「继续」"
+            )
+        else:
+            diagnosis_layer = "ok"
+            recommended_action = (
+                "四层网络与流式日志健康；若仍有单个长对话停滞不动，请按层 2 检查 ListConversations 是否处于 "
+                "RUN_STATE_RUNNING 假死，对原会话点一次 Stop → 原地发「继续」（无需新开对话）"
+            )
+
+        return {
+            "timestamp": report.timestamp,
+            "overall_status": report.overall_status,
+            "summary": report.summary,
+            "diagnosis_layer": diagnosis_layer,
+            "recommended_action": recommended_action,
+            "domestic_ok": domestic_ok,
+            "proxy_active": proxy_active,
+            "shadowrocket_active": report.proxy_state.shadowrocket_active,
+            "current_group": mihomo_status.active_group,
+            "current_node": current_node,
+            "current_leaf_node": current_leaf,
+            "current_protocol": current_protocol,
+            "exit_ip": report.exit_check.ip_1,
+            "exit_country": report.exit_check.country or report.exit_check.loc,
+            "quarantined_families": sorted(self._active_quarantined_families()),
+            "antigravity_connections": ag_connections,
+            "log_summary": log_summary,
+            "watchdog": self.ag_watchdog.status_dict(),
+        }
+
     async def _loop(self) -> None:
         self._add_event("info", "AI NetGuard v2.0 后台巡检服务已启动")
         while not self._stop_event.is_set():
@@ -524,7 +788,45 @@ class NetworkMonitor:
                 pass
             self._task = None
 
+    def start_speedtest(self, mode: str = "lite", tag: str = "自动") -> tuple[bool, str]:
+        proxy_url = None
+        if self.latest_report and self.latest_report.proxy_state.port_listening:
+            proxy_url = self.latest_report.proxy_state.effective_proxy_url
+
+        def _on_complete(result: dict[str, Any]) -> None:
+            if result.get("ok") is False:
+                self._add_event("warn", f"国内网络测速失败：{result.get('error', '未知错误')}")
+                return
+            m = result.get("mode", "lite")
+            t = result.get("tag", "自动")
+            tw = result.get("tower_avg_ms")
+            ls = result.get("tower_loss_pct")
+            tw_s = f"{tw:.1f} ms" if tw is not None else "--"
+            ls_s = f"{ls:.1f}%" if ls is not None else "--"
+            ul = result.get("upload_mbps")
+            ul_s = f"{ul:.2f} Mbps" if ul is not None else "--"
+            if m == "native":
+                dl = result.get("native_dl_mbps")
+                dl_s = f"{dl:.2f} Mbps" if dl is not None else "--"
+                rpm = result.get("rpm")
+                rpm_s = f" · RPM {rpm}" if rpm is not None else ""
+                msg = f"原生满速测速完成 [{t}]: 下行 {dl_s} · 上传 {ul_s}{rpm_s} · 基站 {tw_s} (丢包 {ls_s})"
+            else:
+                dl = result.get("direct_dl_mbps")
+                dl_s = f"{dl:.2f} Mbps" if dl is not None else "--"
+                msg = f"轻量测速完成 [{t}]: 直连 {dl_s} · 上传 {ul_s} · 基站 {tw_s} (丢包 {ls_s})"
+            lvl = result.get("verdict_level", "info")
+            ev_lvl = "ok" if lvl == "ok" else ("warn" if lvl in ("warn", "danger") else "info")
+            self._add_event(ev_lvl, msg)
+
+        return self.speedtest.start(mode=mode, tag=tag, proxy_url=proxy_url, on_complete=_on_complete)
+
+    def clear_speedtest_history(self) -> None:
+        self.speedtest.clear_history()
+        self._add_event("info", "已清空国内网络测速历史记录")
+
     def snapshot(self) -> dict[str, Any]:
+        allowed_nodes, _ = self._resolve_whitelist()
         return {
             "config": asdict(self.config),
             "report": self.latest_report.to_dict() if self.latest_report else None,
@@ -536,4 +838,8 @@ class NetworkMonitor:
             "consecutive_failures": self.consecutive_failures,
             "antigravity_watchdog": self.ag_watchdog.status_dict(),
             "anti_ban": self.get_anti_ban_status(),
+            "cn_blocked_nodes": sorted(self.cn_blocked_nodes),
+            "quarantined_families": sorted(self._active_quarantined_families()),
+            "whitelist_count": len(allowed_nodes) if allowed_nodes is not None else 0,
+            "speedtest": self.speedtest.status_dict(),
         }

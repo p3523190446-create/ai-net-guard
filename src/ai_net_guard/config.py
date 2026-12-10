@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -36,6 +37,14 @@ def get_heal_history_path() -> Path:
     return get_state_dir() / "heal_history.jsonl"
 
 
+def get_cn_blocked_nodes_path() -> Path:
+    return get_state_dir() / "cn_blocked_nodes.json"
+
+
+def get_speedtest_history_path() -> Path:
+    return get_state_dir() / "speedtests.json"
+
+
 @dataclass
 class AppConfig:
     proxy_url: str = "auto"
@@ -56,6 +65,34 @@ class AppConfig:
     ag_heal_cooldown_sec: int = 300
     ag_silent_heal: bool = True
     ag_log_path: str = str(Path.home() / "Library" / "Logs" / "Antigravity" / "language_server.log")
+    ag_cn_threshold: int = 2
+    ag_cn_heal_enabled: bool = True
+    allowed_nodes_file: str = str(
+        Path.home()
+        / "Workspace"
+        / "apps"
+        / "ai-net-guard"
+        / "audits"
+        / "2026-12-01-gemini-cn-node-audit"
+        / "good_names.json"
+    )
+    strict_whitelist: bool = True
+
+
+def load_allowed_nodes(path_str: str) -> list[str]:
+    """Safely parse a JSON list of non-empty node names; return [] if missing or invalid."""
+    if not path_str or not isinstance(path_str, str) or not path_str.strip():
+        return []
+    path = Path(path_str).expanduser()
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, str) and item.strip()]
 
 
 def load_config() -> AppConfig:
@@ -78,5 +115,27 @@ def load_config() -> AppConfig:
 def save_config(cfg: AppConfig) -> AppConfig:
     path = get_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(cfg), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    payload = json.dumps(asdict(cfg), ensure_ascii=False, indent=2) + "\n"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     return cfg

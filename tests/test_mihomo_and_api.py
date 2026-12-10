@@ -21,6 +21,7 @@ from ai_net_guard.mihomo import (
     MihomoStatus,
     classify_node,
     filter_clean_ai_nodes,
+    resolve_leaf_node,
 )
 from ai_net_guard.server import create_app
 
@@ -67,6 +68,7 @@ def test_mihomo_test_and_select_best() -> None:
         patch.object(client, "get_status", AsyncMock(return_value=fake_status)),
         patch.object(client, "test_node_delay", side_effect=fake_delay),
         patch.object(client, "switch_node", AsyncMock(return_value=(True, "已切换"))) as mock_switch,
+        patch.object(client, "close_all_connections", AsyncMock(return_value=True)),
     ):
         ok, _msg, chosen = asyncio.run(client.test_and_select_best())
 
@@ -288,9 +290,93 @@ def test_nested_selector_group_penetration_and_skip_meta() -> None:
         with (
             patch.object(client, "test_node_delay", side_effect=fake_delay),
             patch.object(client, "switch_node", AsyncMock(return_value=(True, "已切换"))) as mock_switch,
+            patch.object(client, "close_all_connections", AsyncMock(return_value=True)),
         ):
             ok, _msg, chosen = asyncio.run(client.test_and_select_best(preferred_group="🤖 AI-稳定池"))
 
     assert ok is True
     assert chosen == "🇺🇸 洛杉矶 · 05"
     mock_switch.assert_awaited_once_with("📍 指定节点", "🇺🇸 洛杉矶 · 05")
+
+
+def test_hotspot_priority_resolve_leaf_and_parent_sync() -> None:
+    proxies_map = {
+        "🎯 出海总控": {
+            "type": "Selector",
+            "now": "🤖 AI-稳定池",
+            "all": [
+                "🤖 AI-稳定池",
+                "🇯🇵 东京 · 11 · Hy2",
+                "🇸🇬 新加坡 · 01",
+                "🇯🇵 东京 · 13 · AnyTLS",
+                "🇸🇬 新加坡 · 01 · IPv6",
+                "🇯🇵 东京 · 10 · IPv6",
+                "🇭🇰 香港 · 07 · AnyTLS",
+                "PASS-RULE",
+            ],
+        },
+        "🤖 AI-稳定池": {
+            "type": "Fallback",
+            "now": "🇸🇬 新加坡 · 01 · IPv6",
+            "all": ["🇸🇬 新加坡 · 01 · IPv6", "🇯🇵 东京 · 10 · IPv6", "🇯🇵 东京 · 13 · AnyTLS"],
+        },
+        "天机 TIANJI": {"type": "Selector", "now": "📍 指定节点", "all": ["🎯 出海总控", "📍 指定节点"]},
+        "🤖 AI": {"type": "Selector", "now": "天机 TIANJI", "all": ["🎯 出海总控", "天机 TIANJI"]},
+        "✨ Gemini": {"type": "Selector", "now": "🤖 AI", "all": ["🎯 出海总控", "🤖 AI"]},
+        "🎬 影音": {"type": "Selector", "now": "🇯🇵 东京 · 14 · Hy2", "all": ["🎯 出海总控", "🇯🇵 东京 · 14 · Hy2"]},
+        "📍 指定节点": {"type": "Selector", "now": "🇯🇵 东京 · 13 · AnyTLS", "all": ["🇯🇵 东京 · 13 · AnyTLS", "🇸🇬 新加坡 · 01"]},
+        "🇸🇬 新加坡 · 01": {"type": "URLTest", "now": "🇯🇵 东京 · 11 · Hy2", "all": ["🇯🇵 东京 · 11 · Hy2"]},
+        "🇯🇵 东京 · 11 · Hy2": {"type": "Hysteria2"},
+        "🇯🇵 东京 · 14 · Hy2": {"type": "Hysteria2"},
+        "🇯🇵 东京 · 13 · AnyTLS": {"type": "AnyTLS"},
+        "🇸🇬 新加坡 · 01 · IPv6": {"type": "Hysteria2"},
+        "🇯🇵 东京 · 10 · IPv6": {"type": "Vless"},
+        "🇭🇰 香港 · 07 · AnyTLS": {"type": "AnyTLS"},
+        "PASS-RULE": {"type": "PassRule"},
+    }
+
+    assert resolve_leaf_node(proxies_map, "🎯 出海总控") == "🇸🇬 新加坡 · 01 · IPv6"
+
+    ordered = filter_clean_ai_nodes(proxies_map["🎯 出海总控"]["all"], proxies_map=proxies_map)
+    assert "🇭🇰 香港 · 07 · AnyTLS" not in ordered
+    assert "PASS-RULE" not in ordered
+    assert ordered.index("🇯🇵 东京 · 10 · IPv6") < ordered.index("🇯🇵 东京 · 13 · AnyTLS")
+    assert ordered.index("🇯🇵 东京 · 13 · AnyTLS") < ordered.index("🇯🇵 东京 · 11 · Hy2")
+
+    client = MihomoClient(api_url="http://127.0.0.1:9097")
+
+    class _FakeResp:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self):
+            return {"proxies": proxies_map}
+
+    probed: list[str] = []
+
+    async def fake_delay(node: str, **kwargs):
+        probed.append(node)
+        return {"🇯🇵 东京 · 10 · IPv6": 95, "🇯🇵 东京 · 13 · AnyTLS": 140}.get(node)
+
+    with (
+        patch.object(client, "resolve_api_url", AsyncMock(return_value="http://127.0.0.1:9097")),
+        patch.object(client, "probe_endpoint", AsyncMock(return_value="v1.19.33")),
+        patch("httpx.AsyncClient.get", AsyncMock(return_value=_FakeResp())),
+        patch.object(client, "test_node_delay", side_effect=fake_delay),
+        patch.object(client, "switch_node", AsyncMock(return_value=(True, "已切换"))) as mock_switch,
+        patch.object(client, "close_all_connections", AsyncMock(return_value=True)),
+    ):
+        ok, _msg, chosen = asyncio.run(client.test_and_select_best(preferred_group="🎯 出海总控"))
+
+    assert ok is True
+    assert chosen == "🇯🇵 东京 · 10 · IPv6"
+    # Must skip URLTest sub-group AND the already-failing leaf resolved behind 🤖 AI-稳定池
+    assert "🇸🇬 新加坡 · 01" not in probed
+    assert "🇸🇬 新加坡 · 01 · IPv6" not in probed
+    # Switched 🎯 出海总控 AND synced drifted parent groups to 🎯 出海总控
+    calls = [c.args for c in mock_switch.await_args_list]
+    assert calls[0] == ("🎯 出海总控", "🇯🇵 东京 · 10 · IPv6")
+    for parent in ("天机 TIANJI", "🤖 AI", "✨ Gemini", "🎬 影音"):
+        assert (parent, "🎯 出海总控") in calls

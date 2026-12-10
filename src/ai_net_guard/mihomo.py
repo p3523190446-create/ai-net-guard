@@ -11,14 +11,25 @@ from urllib.parse import quote
 import httpx
 
 INFO_NODE_RE = re.compile(
-    r"剩余|流量|过期|到期|官网|网址|群|通知|维护|重置|套餐|距离|客服|返利|购买|试用|DIRECT|REJECT",
+    r"剩余|流量|过期|到期|官网|网址|群|通知|维护|重置|套餐|距离|客服|返利|购买|试用|\bDIRECT\b|\bREJECT\b|\bPASS(?:-RULE)?\b",
     re.IGNORECASE,
 )
 RESTRICTED_NODE_RE = re.compile(r"香港|港|HK|Hong\s*Kong|中国|CN|澳门|MO|Macau|俄|RU|Russia", re.IGNORECASE)
 PREFERRED_NODE_RE = re.compile(
-    r"日本|东京|大阪|JP|Japan|新加坡|狮城|SG|Singapore|台湾|台北|TW|Taiwan|美国|US|America|洛杉矶|硅谷|韩国|KR",
+    r"日本|东京|大阪|JP|Japan|新加坡|狮城|SG|Singapore|台湾|台北|TW|Taiwan|美国|US|America|洛杉矶|圣何塞|硅谷|韩国|KR",
     re.IGNORECASE,
 )
+
+HY2_RE = re.compile(r"hy2|hysteria", re.IGNORECASE)
+IPV6_RE = re.compile(r"ipv6", re.IGNORECASE)
+HOME_RE = re.compile(r"家宽")
+BACKUP_RE = re.compile(r"优选|备用")
+ANYTLS_TCP_RE = re.compile(r"anytls|\btcp\b", re.IGNORECASE)
+FAMILY_STRIP_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:anytls|vless|tcp|hy2|hysteria2|ipv6|cd|bgp)(?![A-Za-z0-9])|备用|优选",
+    re.IGNORECASE,
+)
+SELECTABLE_GROUP_TYPES = {"Selector", "Fallback", "URLTest", "Direct", "Reject", "RejectDrop", "Compatible", "Pass", "PassRule"}
 
 NODE_COUNTRY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"日本|东京|大阪|\bJP\b|Japan", re.IGNORECASE), "🇯🇵"),
@@ -70,12 +81,109 @@ class MihomoStatus:
     error: str = ""
 
 
-def filter_clean_ai_nodes(names: list[str]) -> list[str]:
-    """Exclude provider notice lines and AI-restricted regions; prioritize JP/SG/TW/US/KR."""
+def is_anytls_node(name: str, proxies_map: dict[str, Any] | None = None) -> bool:
+    """Return True if *name* uses the AnyTLS protocol (by Mihomo metadata or node label)."""
+    meta = proxies_map.get(name) if isinstance(proxies_map, dict) else None
+    ptype = str(meta.get("type") or "").lower() if isinstance(meta, dict) else ""
+    return ptype == "anytls" or "anytls" in name.lower()
+
+
+def node_exit_family(name: str) -> str:
+    """Normalize sibling protocol/role variants of the same exit into one family key."""
+    cleaned = FAMILY_STRIP_RE.sub(" ", name or "")
+    cleaned = cleaned.replace("·", " ").replace("|", " ")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or (name or "").strip()
+
+
+def _hotspot_sort_key(name: str, proxies_map: dict[str, Any] | None = None) -> tuple[int, int, int, int, str]:
+    """Order AI candidates for China Mobile hotspot survival: IPv6 > AnyTLS > TCP > others > Hy2."""
+    meta = proxies_map.get(name) if isinstance(proxies_map, dict) else None
+    ptype = str(meta.get("type") or "").lower() if isinstance(meta, dict) else ""
+
+    is_home = bool(HOME_RE.search(name))
+    is_backup = bool(BACKUP_RE.search(name))
+    is_hy2 = ptype == "hysteria2" or bool(HY2_RE.search(name))
+    is_ipv6 = bool(IPV6_RE.search(name))
+    is_pref = bool(PREFERRED_NODE_RE.search(name))
+    is_anytls = is_anytls_node(name, proxies_map=proxies_map)
+    is_tcp_like = (ptype in {"anytls", "vless"} and not is_hy2) or bool(ANYTLS_TCP_RE.search(name))
+
+    if is_ipv6 and not is_home:
+        tier = 0
+    elif is_pref and is_tcp_like and not is_hy2:
+        tier = 1 if not is_home else 2
+    elif is_pref and not is_hy2:
+        tier = 2
+    elif (is_tcp_like or (is_ipv6 and is_home)) and not is_hy2:
+        tier = 3
+    else:
+        tier = 4
+
+    proto_rank = 0 if is_anytls else (1 if is_tcp_like else 2)
+    sub = 1 if is_home else (2 if is_backup else 0)
+    region_idx = len(NODE_COUNTRY_PATTERNS)
+    for idx, (pat, _) in enumerate(NODE_COUNTRY_PATTERNS):
+        if pat.search(name):
+            region_idx = idx
+            break
+    # Put Singapore before Japan inside same sub-tier if not explicitly different
+    if region_idx == 1:
+        region_rank = 0  # SG
+    elif region_idx == 0:
+        region_rank = 1  # JP
+    else:
+        region_rank = region_idx
+    return (tier, sub, proto_rank, region_rank, name)
+
+
+def filter_clean_ai_nodes(names: list[str], proxies_map: dict[str, Any] | None = None) -> list[str]:
+    """Exclude provider notice lines and AI-restricted regions; prioritize hotspot-resilient nodes."""
     usable = [n for n in names if isinstance(n, str) and n.strip() and not INFO_NODE_RE.search(n)]
     non_restricted = [n for n in usable if not RESTRICTED_NODE_RE.search(n)]
     pool = non_restricted if non_restricted else usable
-    return sorted(pool, key=lambda n: (0 if PREFERRED_NODE_RE.search(n) else 1, n))
+    return sorted(pool, key=lambda n: _hotspot_sort_key(n, proxies_map=proxies_map))
+
+
+def is_leaf_proxy(name: str, proxies: dict[str, Any]) -> bool:
+    """Return True if *name* is an actual proxy endpoint rather than a group/builtin."""
+    meta = proxies.get(name)
+    if not isinstance(meta, dict):
+        return False
+    if meta.get("all"):
+        return False
+    return str(meta.get("type") or "") not in SELECTABLE_GROUP_TYPES
+
+
+def resolve_leaf_node(proxies: dict[str, Any], name: str) -> str:
+    """Follow nested group `.now` selections until reaching the underlying leaf proxy."""
+    current = name
+    visited: set[str] = set()
+    while current and current not in visited:
+        visited.add(current)
+        meta = proxies.get(current)
+        if not isinstance(meta, dict) or not meta.get("all"):
+            break
+        nxt = str(meta.get("now") or "")
+        if not nxt or nxt in visited:
+            break
+        current = nxt
+    return current
+
+
+def _chain_contains(proxies: dict[str, Any], start: str, target: str) -> bool:
+    """Return True if following `.now` from *start* visits *target*."""
+    current = start
+    visited: set[str] = set()
+    while current and current not in visited:
+        if current == target:
+            return True
+        visited.add(current)
+        meta = proxies.get(current)
+        if not isinstance(meta, dict):
+            break
+        current = str(meta.get("now") or "")
+    return False
 
 
 def is_meta_group(name: str, proxies: dict[str, Any]) -> bool:
@@ -302,7 +410,26 @@ class MihomoClient:
             )
         return items
 
-    async def switch_node(self, group_name: str, node_name: str) -> tuple[bool, str]:
+    async def close_all_connections(self) -> bool:
+        """Close all active Mihomo connections (best-effort) so stale sockets are dropped."""
+        resolved = await self.resolve_api_url()
+        if not resolved:
+            resolved = self.api_url.rstrip("/")
+        if not resolved:
+            return False
+        try:
+            async with httpx.AsyncClient(trust_env=False, timeout=3.0) as client:
+                resp = await client.delete(f"{resolved}/connections", headers=self._headers())
+                return resp.status_code in (200, 204)
+        except (httpx.HTTPError, OSError):
+            return False
+
+    async def switch_node(
+        self,
+        group_name: str,
+        node_name: str,
+        close_connections: bool = False,
+    ) -> tuple[bool, str]:
         resolved = await self.resolve_api_url()
         if not resolved:
             return False, "Mihomo 控制接口未连接"
@@ -315,6 +442,8 @@ class MihomoClient:
                     headers=self._headers(),
                 )
                 if resp.status_code in (200, 204):
+                    if close_connections:
+                        await self.close_all_connections()
                     return True, f"已将 [{group_name}] 切换至节点: {node_name}"
                 return False, f"切换失败 HTTP {resp.status_code}: {resp.text}"
         except (httpx.HTTPError, OSError) as exc:
@@ -323,7 +452,12 @@ class MihomoClient:
     async def test_and_select_best(
         self,
         preferred_group: str = "🤖 AI-稳定池",
-        max_candidates: int = 12,
+        max_candidates: int = 24,
+        allowed_nodes: set[str] | None = None,
+        excluded_nodes: set[str] | None = None,
+        excluded_families: set[str] | None = None,
+        strict_whitelist: bool = False,
+        close_connections: bool = True,
     ) -> tuple[bool, str, str | None]:
         """Probe candidate AI nodes concurrently and switch to the lowest-latency healthy one."""
         status = await self.get_status(preferred_group=preferred_group)
@@ -332,33 +466,91 @@ class MihomoClient:
 
         raw_nodes = status.group_nodes or []
         proxies_map = await self.fetch_proxies_map()
-        candidates = filter_clean_ai_nodes(raw_nodes)
+        candidates = filter_clean_ai_nodes(raw_nodes, proxies_map=proxies_map or None)
         if proxies_map:
-            non_meta = [n for n in candidates if not is_meta_group(n, proxies_map)]
-            if non_meta:
-                candidates = non_meta
-        if status.current_node in candidates and len(candidates) > 1:
-            candidates = [n for n in candidates if n != status.current_node]
+            leaf_only = [n for n in candidates if is_leaf_proxy(n, proxies_map)]
+            if leaf_only:
+                candidates = leaf_only
+            else:
+                non_meta = [n for n in candidates if not is_meta_group(n, proxies_map)]
+                if non_meta:
+                    candidates = non_meta
+
+        if excluded_nodes:
+            candidates = [n for n in candidates if n not in excluded_nodes]
+
+        if allowed_nodes is not None:
+            whitelisted = [n for n in candidates if n in allowed_nodes]
+            if whitelisted:
+                candidates = whitelisted
+            elif strict_whitelist:
+                return (
+                    False,
+                    f"代理组 [{status.active_group}] 中白名单内无可用候选节点（已拦截切出白名单）",
+                    None,
+                )
+
+        excluded_current = {status.current_node}
+        if proxies_map and status.current_node:
+            resolved_leaf = resolve_leaf_node(proxies_map, status.current_node)
+            if resolved_leaf:
+                excluded_current.add(resolved_leaf)
+
+        blocked_families = {node_exit_family(n) for n in excluded_current if n}
+        if excluded_families:
+            blocked_families.update(excluded_families)
+
+        if len(candidates) > 1:
+            non_family_candidates = [
+                n for n in candidates
+                if n not in excluded_current and node_exit_family(n) not in blocked_families
+            ]
+            if non_family_candidates:
+                candidates = non_family_candidates
+            else:
+                filtered_candidates = [n for n in candidates if n not in excluded_current]
+                if filtered_candidates:
+                    candidates = filtered_candidates
 
         candidates = candidates[:max_candidates]
         if not candidates:
             return False, f"代理组 [{status.active_group}] 中没有可用的非受限候选节点", None
 
-        delays = await asyncio.gather(
-            *(self.test_node_delay(node, test_url="https://antigravity.google") for node in candidates)
-        )
-        healthy = [(node, delay) for node, delay in zip(candidates, delays) if delay is not None and delay > 0]
-        if not healthy:
+        healthy: list[tuple[str, int]] = []
+        for probe_url in (
+            "https://daily-cloudcode-pa.googleapis.com",
+            "https://antigravity.google",
+            "https://www.google.com/generate_204",
+        ):
             delays = await asyncio.gather(
-                *(self.test_node_delay(node, test_url="https://www.google.com/generate_204") for node in candidates)
+                *(self.test_node_delay(node, test_url=probe_url) for node in candidates)
             )
             healthy = [(node, delay) for node, delay in zip(candidates, delays) if delay is not None and delay > 0]
+            if healthy:
+                break
         if not healthy:
             return False, f"测试了 {len(candidates)} 个候选节点，全部超时无响应", None
 
-        healthy.sort(key=lambda item: item[1])
+        healthy.sort(
+            key=lambda item: (
+                item[1] + (0 if (is_anytls_node(item[0], proxies_map=proxies_map) or IPV6_RE.search(item[0])) else 120),
+                item[1],
+                item[0],
+            )
+        )
         best_node, best_delay = healthy[0]
         ok, msg = await self.switch_node(status.active_group, best_node)
         if ok:
+            if proxies_map:
+                for parent in ("天机 TIANJI", "🤖 AI", "✨ Gemini", "🎬 影音"):
+                    p_meta = proxies_map.get(parent)
+                    if (
+                        isinstance(p_meta, dict)
+                        and status.active_group in (p_meta.get("all") or [])
+                        and not _chain_contains(proxies_map, parent, status.active_group)
+                    ):
+                        await self.switch_node(parent, status.active_group)
+            if close_connections:
+                await self.close_all_connections()
             return True, f"{msg}（测速 {best_delay} ms）", best_node
         return False, msg, None

@@ -9,3 +9,8 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+
+# Local node audits, personal proxy configs, and private notes
+audits/
+docs/shadowrocket/
+docs/军训使用指南.md

@@ -22,7 +22,7 @@ UI 层看起来"又挂了"。
 | 混合端口 | `127.0.0.1:7897`（系统代理指向这里） |
 | 控制端口 | `127.0.0.1:9097`，secret `set-your-secret` |
 | 代理模式 | 规则模式，系统代理开启（TUN 未启用，见下） |
-| 出站分组 | `🤖 AI` → `📍 指定节点` → `🇸🇬 新加坡 · 01`（实测 50–300 ms） |
+| 出站分组 | `🎯 出海总控` → `🤖 AI-稳定池`（IPv6 → AnyTLS → VLESS 自动降级），`天机 TIANJI / 🤖 AI / ✨ Gemini / 🎬 影音` 全部指向 `🎯 出海总控` |
 
 配置文件位置：
 
@@ -62,7 +62,7 @@ Antigravity 的语言服务器是个 Go 进程，只认 `HTTP_PROXY` / `HTTPS_PR
   "proxy_url": "auto",
   "mihomo_api": "http://127.0.0.1:9097",
   "mihomo_secret": "set-your-secret",
-  "mihomo_group": "🤖 AI",
+  "mihomo_group": "🎯 出海总控",
   "auto_heal": true
 }
 ```
@@ -94,3 +94,18 @@ curl -sS -A "clash-verge/v2.5.10" \
 - 不要再同时启动 Shadowrocket：它会抢走系统代理（1082）并把 DNS 换回 Fake-IP。
 - 开机自启：`com.ainetguard.clash-verge`（Clash Verge）与 `com.ainetguard.proxyenv`（代理变量）两个 LaunchAgent。
 - AI NetGuard 自身由 `com.panyuanhao.ai-net-guard` 这个 LaunchAgent 托管（KeepAlive）。
+
+## 统一守护与自愈（AI NetGuard 单守护架构）
+
+为避免多套脚本互相抢改节点导致“一会儿 HK 一会儿超时”，本地已移除独立 cron 看门狗，统一由 **AI NetGuard（`com.panyuanhao.ai-net-guard`，端口 `18888`）** 搭配 Clash Verge `profiles/Script.js` 处理：
+
+1. `Script.js` 在订阅更新后自动构建热点优先的 `🤖 AI-稳定池（fallback）` 与 `🎯 出海总控`，关闭环形海外 DoH，启用 `keep-alive-idle: 15`；
+2. `AI NetGuard` 每 30 秒做多点实测（不看单点测速），并监听 Antigravity 流式 `unexpected EOF`；
+3. 发现异常并超过阈值后，排除香港/提示行及当前故障叶子节点，按「非家宽 IPv6 → IPv4 AnyTLS → IPv4 VLESS」测活切换并同步顶层分组。
+
+快捷诊断 / 手动控制：
+
+```bash
+proxyctl status   # 查看系统代理、环境变量、链路层级与海外/国内实测
+curl -s http://127.0.0.1:18888/api/status | jq .report.overall_status
+```

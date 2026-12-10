@@ -197,6 +197,13 @@ def country_code_to_flag(code: str | None) -> str:
 class LocalNetworkInfo:
     interface: str = ""
     lan_ip: str = ""
+    gateway_ip: str = ""
+    network_label: str = "未连接"
+    gateway_ms: float | None = None
+    gateway_loss_pct: float | None = None
+    domestic_ping_ms: float | None = None
+    domestic_jitter_ms: float | None = None
+    domestic_loss_pct: float | None = None
 
 
 @dataclass
@@ -350,7 +357,7 @@ def parse_scutil_dns(output: str) -> tuple[list[str], bool]:
 def detect_proxy_processes(ps_output: str) -> tuple[list[str], bool, bool]:
     """Detect running proxy apps/cores from `ps` output."""
     patterns = [
-        ("Shadowrocket", re.compile(r"Shadowrocket\.app|MacPacketTunnel\.appex")),
+        ("Shadowrocket", re.compile(r"Shadowrocket\.app/Contents/MacOS/Shadowrocket|MacPacketTunnel\.appex")),
         ("Clash Verge", re.compile(r"Clash Verge\.app|verge-mihomo")),
         ("Mihomo/Clash", re.compile(r"(?:^|/)(?:mihomo|clash-meta|clash)(?:\s|$)")),
         ("FlClash", re.compile(r"FlClash\.app|FlClashCore")),
@@ -385,11 +392,52 @@ def _run_cmd(cmd: list[str]) -> str:
         return ""
 
 
+def parse_ping_output(output: str) -> tuple[float | None, float | None, float | None, float | None, float | None]:
+    """Parse macOS `/sbin/ping` output into `(min_ms, avg_ms, max_ms, stddev_ms, loss_pct)`."""
+    loss = None
+    m_loss = re.search(r"([\d.]+)%\s*packet loss", output)
+    if m_loss:
+        loss = round(float(m_loss.group(1)), 1)
+    m_rtt = re.search(r"min/avg/max/stddev\s*=\s*([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)", output)
+    if m_rtt:
+        return (
+            round(float(m_rtt.group(1)), 1),
+            round(float(m_rtt.group(2)), 1),
+            round(float(m_rtt.group(3)), 1),
+            round(float(m_rtt.group(4)), 1),
+            loss,
+        )
+    return None, None, None, None, loss
+
+
+def classify_network_label(interface: str, lan_ip: str, gateway_ip: str = "") -> str:
+    """Classify local access network type from interface, LAN IP, and default gateway."""
+    if lan_ip.startswith("172.20.10.") or gateway_ip == "172.20.10.1":
+        return "iPhone 热点"
+    if not lan_ip:
+        return "未连接"
+    if interface == "en0":
+        return "Wi-Fi 局域网"
+    if interface.startswith("en"):
+        return "有线/USB 网络"
+    return "已联网"
+
+
+def _run_ping_sync(cmd: list[str], timeout: float) -> tuple[float | None, float | None, float | None, float | None, float | None]:
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        return parse_ping_output(proc.stdout or "")
+    except (OSError, subprocess.SubprocessError):
+        return None, None, None, None, 100.0
+
+
 def collect_local_network_info() -> LocalNetworkInfo:
-    """Detect active macOS network interface (e.g. en0) and local LAN IP."""
+    """Detect active macOS network interface (e.g. en0), default gateway, and local LAN IP."""
     route_out = _run_cmd(["route", "-n", "get", "default"])
     iface_match = re.search(r"interface:\s*(\S+)", route_out)
     iface = iface_match.group(1) if iface_match else ""
+    gw_match = re.search(r"gateway:\s*(\S+)", route_out)
+    gateway_ip = gw_match.group(1) if gw_match else ""
     lan_ip = ""
     if iface:
         lan_ip = _run_cmd(["ipconfig", "getifaddr", iface]).strip()
@@ -400,7 +448,49 @@ def collect_local_network_info() -> LocalNetworkInfo:
                 lan_ip = s.getsockname()[0]
         except OSError:
             lan_ip = ""
-    return LocalNetworkInfo(interface=iface or "未知", lan_ip=lan_ip)
+    return LocalNetworkInfo(
+        interface=iface or "未知",
+        lan_ip=lan_ip,
+        gateway_ip=gateway_ip,
+        network_label=classify_network_label(iface, lan_ip, gateway_ip),
+    )
+
+
+async def probe_base_network_quality(local_net: LocalNetworkInfo) -> LocalNetworkInfo:
+    """Measure local gateway and domestic backbone latency/jitter/loss with minimal ICMP traffic."""
+    gw_task = (
+        asyncio.to_thread(
+            _run_ping_sync,
+            ["/sbin/ping", "-c", "3", "-i", "0.2", "-t", "3", local_net.gateway_ip],
+            4.5,
+        )
+        if local_net.gateway_ip
+        else None
+    )
+    dom_task = asyncio.to_thread(
+        _run_ping_sync,
+        ["/sbin/ping", "-c", "4", "-i", "0.2", "-t", "4", "223.5.5.5"],
+        5.5,
+    )
+
+    if gw_task is not None:
+        gw_res, dom_res = await asyncio.gather(gw_task, dom_task)
+        local_net.gateway_ms = gw_res[1]
+        local_net.gateway_loss_pct = gw_res[4]
+    else:
+        dom_res = await dom_task
+
+    if dom_res[1] is None:
+        dom_res = await asyncio.to_thread(
+            _run_ping_sync,
+            ["/sbin/ping", "-c", "4", "-i", "0.2", "-t", "4", "119.29.29.29"],
+            5.5,
+        )
+
+    local_net.domestic_ping_ms = dom_res[1]
+    local_net.domestic_jitter_ms = dom_res[3]
+    local_net.domestic_loss_pct = dom_res[4]
+    return local_net
 
 
 def collect_local_proxy_state(configured_proxy_url: str = "auto") -> ProxyState:
@@ -1035,6 +1125,58 @@ def evaluate_report(
             "subtext": lat_text,
         }
 
+    # 5. Base local & domestic network quality checks (only when ICMP telemetry is populated)
+    stage1_ok = bool(local_net.lan_ip) or (ds is not None and ds.ok)
+    stage1_status = "ok" if stage1_ok else "warn"
+    base_headline = f"{local_net.network_label or '本地网络'} 正常" if stage1_ok else "未连接到本地网络"
+    base_sub_parts = [p for p in (local_net.lan_ip, local_net.interface) if p]
+
+    if local_net.gateway_loss_pct is not None and local_net.gateway_loss_pct >= 20.0:
+        stage1_status = "fail" if local_net.gateway_loss_pct >= 50.0 else "warn"
+        base_headline = f"本地网关/热点跳数丢包 ({local_net.gateway_loss_pct}%)"
+        findings.append(
+            Finding(
+                level="warn",
+                title=f"本地网关/热点跳数丢包明显（{local_net.gateway_loss_pct}%）",
+                detail=f"本机到默认网关 {local_net.gateway_ip or '局域网网关'} 出现 {local_net.gateway_loss_pct}% 丢包（延迟 {local_net.gateway_ms or '--'} ms）。",
+                action="先检查 Wi-Fi 路由器或将热点手机放到信号更稳的位置，不要盲目切代理节点。",
+            )
+        )
+
+    if local_net.domestic_loss_pct is not None and local_net.domestic_loss_pct >= 20.0:
+        stage1_status = "fail"
+        base_headline = f"国内基础网络丢包严重 ({local_net.domestic_loss_pct}%)"
+        findings.append(
+            Finding(
+                level="critical",
+                title=f"国内基础网络丢包严重（{local_net.domestic_loss_pct}%）",
+                detail=f"直连探测国内骨干 DNS (223.5.5.5) 丢包率达 {local_net.domestic_loss_pct}%（平均延迟 {local_net.domestic_ping_ms or '--'} ms）。",
+                action="问题出在本地宽带/校园网/手机信号，优先改善基础网络，切换代理节点无法解决。",
+            )
+        )
+    elif local_net.domestic_ping_ms is not None and (
+        local_net.domestic_ping_ms >= 150.0 or (local_net.domestic_jitter_ms or 0.0) >= 60.0
+    ):
+        if stage1_status != "fail":
+            stage1_status = "warn"
+        base_headline = f"国内基础网络延迟/抖动偏高 ({local_net.domestic_ping_ms} ms)"
+        findings.append(
+            Finding(
+                level="warn",
+                title=f"国内基础网络延迟/抖动偏高（{local_net.domestic_ping_ms} ms）",
+                detail=f"直连国内骨干延迟 {local_net.domestic_ping_ms} ms，抖动 {local_net.domestic_jitter_ms or '--'} ms，网络本身存在波动。",
+                action="基础链路本身在波动，建议前往「🚀 基础网络与测速」测一下直连与代理速率对照。",
+            )
+        )
+
+    if local_net.domestic_ping_ms is not None:
+        base_sub_parts.append(f"国内延迟 {local_net.domestic_ping_ms:.0f} ms")
+    base_network_card = {
+        "status": stage1_status,
+        "headline": base_headline,
+        "subtext": " · ".join(base_sub_parts) if base_sub_parts else "等待检测",
+    }
+
     if not findings:
         findings.append(
             Finding(
@@ -1046,13 +1188,21 @@ def evaluate_report(
         )
 
     # 5-stage pipeline visualization
-    stage1_ok = bool(local_net.lan_ip) or (ds is not None and ds.ok)
+    if local_net.domestic_ping_ms is not None:
+        gw_part = f" · 网关 {local_net.gateway_ms} ms" if local_net.gateway_ms is not None else ""
+        loss_part = f" · 丢包 {local_net.domestic_loss_pct or 0.0}%"
+        stage1_metric = f"{local_net.network_label} · {local_net.domestic_ping_ms:.0f} ms"
+        stage1_summary = f"{local_net.lan_ip or local_net.interface}{gw_part}{loss_part}"
+    else:
+        stage1_metric = local_net.lan_ip or local_net.interface or "在线"
+        stage1_summary = f"网卡 {local_net.interface or '默认'} 已接入局域网" if stage1_ok else "未获取到局域网 IP"
+
     stage1 = {
         "step": "1",
-        "title": "本地网卡联网",
-        "status": "ok" if stage1_ok else "warn",
-        "metric": local_net.lan_ip or local_net.interface or "在线",
-        "summary": f"网卡 {local_net.interface or '默认'} 已接入局域网" if stage1_ok else "未获取到局域网 IP",
+        "title": "本地基础网络",
+        "status": stage1_status,
+        "metric": stage1_metric,
+        "summary": stage1_summary,
     }
     stage2_status = "fail" if (ds and not ds.ok) else ("warn" if proxy_state.fake_ip_dns else "ok")
     stage2 = {
@@ -1107,6 +1257,7 @@ def evaluate_report(
         exit_check=exit_check,
         probes=probes,
         cards={
+            "base_network": base_network_card,
             "domestic_ai": domestic_card,
             "proxy_layer": proxy_card,
             "exit_stability": exit_card,
@@ -1130,16 +1281,18 @@ async def run_full_diagnostics(
     proxy_url = proxy_state.effective_proxy_url if proxy_state.port_listening else None
 
     all_specs = PROBE_SPECS + _build_custom_specs(custom_sites)
+    base_net_task = probe_base_network_quality(local_net)
     dns_task = collect_dns_checks()
     dom_task = probe_domestic_ip()
     exit_task = probe_exit_stability(proxy_url)
     probe_tasks = [probe_single_target(spec, proxy_url) for spec in all_specs]
 
-    results = await asyncio.gather(dns_task, dom_task, exit_task, *probe_tasks)
-    dns_checks = results[0]
-    domestic_ip = results[1]
-    exit_check = results[2]
-    probes = list(results[3:])
+    results = await asyncio.gather(base_net_task, dns_task, dom_task, exit_task, *probe_tasks)
+    local_net = results[0]
+    dns_checks = results[1]
+    domestic_ip = results[2]
+    exit_check = results[3]
+    probes = list(results[4:])
 
     return evaluate_report(
         proxy_state,

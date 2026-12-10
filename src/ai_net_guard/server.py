@@ -6,11 +6,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Body, FastAPI
+from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from .config import AppConfig, load_config
+from .config import AppConfig, load_allowed_nodes, load_config
 from .monitor import NetworkMonitor
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -40,10 +40,18 @@ class ConfigUpdateRequest(BaseModel):
     ag_eof_window_sec: int | None = None
     ag_heal_cooldown_sec: int | None = None
     ag_silent_heal: bool | None = None
+    ag_cn_threshold: int | None = None
+    ag_cn_heal_enabled: bool | None = None
+    allowed_nodes_file: str | None = None
+    strict_whitelist: bool | None = None
 
 
 class AntigravityRecoverRequest(BaseModel):
     reason: str = "Antigravity 请求自动切换恢复"
+
+
+class FlushConnectionsRequest(BaseModel):
+    reason: str = "手动清理残留半开连接"
 
 
 class SwitchNodeRequest(BaseModel):
@@ -63,6 +71,11 @@ class CustomSiteRequest(BaseModel):
 
 class TestDelaysRequest(BaseModel):
     group: str | None = None
+
+
+class SpeedtestStartRequest(BaseModel):
+    mode: str = "lite"
+    tag: str = "自动"
 
 
 def create_app(config: AppConfig | None = None, start_monitor: bool = True) -> FastAPI:
@@ -150,6 +163,72 @@ def create_app(config: AppConfig | None = None, start_monitor: bool = True) -> F
         reason = req.reason if req else "Antigravity 请求自动切换恢复"
         result = await monitor.trigger_antigravity_recover(reason=reason)
         return {"result": result, "snapshot": monitor.snapshot()}
+
+    @app.get("/api/antigravity/diagnose")
+    async def api_antigravity_diagnose() -> dict[str, Any]:
+        return await monitor.diagnose_antigravity()
+
+    @app.post("/api/antigravity/flush-connections")
+    async def api_antigravity_flush_connections(
+        req: Annotated[FlushConnectionsRequest | None, Body()] = None,
+    ) -> dict[str, Any]:
+        reason = req.reason if req else "手动清理残留半开连接"
+        result = await monitor.flush_connections(reason=reason)
+        return {"result": result, "snapshot": monitor.snapshot()}
+
+    @app.get("/api/geo-whitelist")
+    async def api_geo_whitelist() -> dict[str, Any]:
+        allowed_nodes = load_allowed_nodes(monitor.config.allowed_nodes_file)
+        return {
+            "allowed_nodes_file": monitor.config.allowed_nodes_file,
+            "strict_whitelist": monitor.config.strict_whitelist,
+            "whitelist_count": len(allowed_nodes),
+            "allowed_nodes": allowed_nodes,
+            "cn_blocked_nodes": sorted(monitor.cn_blocked_nodes),
+        }
+
+    @app.delete("/api/geo-whitelist/blocked")
+    async def api_clear_geo_blocked() -> dict[str, Any]:
+        cleared = monitor.clear_cn_blocked_nodes()
+        return {
+            "ok": True,
+            "cleared": cleared,
+            "cn_blocked_nodes": sorted(monitor.cn_blocked_nodes),
+            "snapshot": monitor.snapshot(),
+        }
+
+    @app.get("/api/speedtest")
+    async def api_speedtest_status() -> dict[str, Any]:
+        return monitor.speedtest.status_dict()
+
+    @app.post("/api/speedtest")
+    async def api_speedtest_start(
+        req: Annotated[SpeedtestStartRequest | None, Body()] = None,
+    ) -> dict[str, Any]:
+        mode = req.mode if req else "lite"
+        tag = req.tag if req else "自动"
+        ok, msg = monitor.start_speedtest(mode=mode, tag=tag)
+        if not ok:
+            code = 409 if "正在进行中" in msg else 400
+            raise HTTPException(
+                status_code=code,
+                detail={"ok": False, "error": msg, "speedtest": monitor.speedtest.status_dict()},
+            )
+        return {
+            "ok": True,
+            "error": None,
+            "speedtest": monitor.speedtest.status_dict(),
+            "snapshot": monitor.snapshot(),
+        }
+
+    @app.post("/api/speedtest/clear")
+    async def api_speedtest_clear() -> dict[str, Any]:
+        monitor.clear_speedtest_history()
+        return {
+            "ok": True,
+            "speedtest": monitor.speedtest.status_dict(),
+            "snapshot": monitor.snapshot(),
+        }
 
     @app.get("/api/override", response_class=PlainTextResponse)
     async def api_override() -> str:

@@ -192,3 +192,238 @@ def test_silent_heal_does_not_notify_and_api_endpoints(tmp_path: Path, monkeypat
             assert rec2.status_code == 200
             assert rec2.json()["result"]["reason"] == "manual-test"
             mock_notify.assert_not_called()
+
+
+def test_antigravity_238_machine_generate_and_inspect_recent_log(tmp_path: Path) -> None:
+    log_file = tmp_path / "language_server.log"
+    lines = [
+        'ERROR: logging before google.Init: I1205 07:11:50.394121 248154 machine_generate.go:596] Run: attempt 1 failed (stream reading error: local error: tls: bad record MAC), retrying in 4s\n',
+        'ERROR: logging before google.Init: I1205 00:39:12.094716 22598 machine_generate.go:596] Run: attempt 1 failed (request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": EOF), retrying in 4s\n',
+        'ERROR: logging before google.Init: I1205 00:39:01.506255 17835 machine_generate.go:596] Run: attempt 1 failed (request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": read tcp 127.0.0.1:62347->127.0.0.1:7897: read: connection reset by peer), retrying in 4s\n',
+        'ERROR: logging before google.Init: I1205 00:05:10.100000 11000 machine_generate.go:596] Run: attempt 5 failed (request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": write tcp 127.0.0.1:51855->127.0.0.1:7897: write: broken pipe), retrying in 40s\n',
+    ]
+    log_file.write_text("", encoding="utf-8")
+
+    wd = AntigravityWatchdog(log_path=log_file, eof_threshold=4, seek_to_end=False)
+    with log_file.open("a", encoding="utf-8") as fh:
+        fh.writelines(lines)
+
+    res = wd.poll(now_mono=100.0)
+    assert res["new_eofs"] == 4
+    assert res["should_heal"] is True
+    assert res["heal_trigger"] == "eof_threshold"
+
+    # Also test terminal errorreport.go with tls: bad record MAC
+    with log_file.open("a", encoding="utf-8") as fh:
+        fh.write(
+            "ERROR: logging before google.Init: E1205 01:37:55.192018 35860 errorreport.go:282] "
+            "agent executor error: generating and executing: stream reading error: local error: tls: bad record MAC\n"
+        )
+    res2 = wd.poll(now_mono=500.0)
+    assert res2["saw_terminal_error"] is True
+    assert res2["should_heal"] is True
+
+    # Read-only log inspection counts breakdown without changing poll offset
+    summary = wd.inspect_recent_log(max_lines=100)
+    assert summary["log_exists"] is True
+    assert summary["stream_retry_count"] == 4
+    assert summary["terminal_error_count"] == 1
+    assert summary["error_breakdown"]["tls_bad_record_mac"] == 2
+    assert summary["error_breakdown"]["post_eof"] == 1
+    assert summary["error_breakdown"]["connection_reset_or_pipe"] == 2
+
+
+def test_exit_family_normalization_and_anytls_preference() -> None:
+    from ai_net_guard.mihomo import MihomoClient, node_exit_family
+
+    assert (
+        node_exit_family("🇯🇵 东京 · 家宽 · 01 · AnyTLS · CD")
+        == node_exit_family("🇯🇵 东京 · 家宽 · 01 · TCP · CD")
+        == node_exit_family("🇯🇵 东京 · 家宽 · 01 · 备用 · CD")
+    )
+    assert node_exit_family("🇺🇸 美国 · 家宽 · 05 · TCP") == node_exit_family("🇺🇸 美国 · 家宽 · 05 · AnyTLS")
+    assert node_exit_family("🇺🇸 美国 · 家宽 · 05 · AnyTLS") != node_exit_family("🇺🇸 洛杉矶 · 05 · AnyTLS")
+    assert node_exit_family("日本 Tokyo-01") != node_exit_family("新加坡 SG-02")
+
+    proxies_map = {
+        "🎯 出海总控": {
+            "type": "Selector",
+            "now": "🇯🇵 东京 · 家宽 · 01 · AnyTLS · CD",
+            "all": [
+                "🇯🇵 东京 · 家宽 · 01 · AnyTLS · CD",
+                "🇯🇵 东京 · 家宽 · 01 · TCP · CD",
+                "🇺🇸 美国 · 家宽 · 05 · TCP",
+                "🇺🇸 洛杉矶 · 05 · AnyTLS",
+            ],
+        },
+        "🇯🇵 东京 · 家宽 · 01 · AnyTLS · CD": {"type": "AnyTLS"},
+        "🇯🇵 东京 · 家宽 · 01 · TCP · CD": {"type": "Vless"},
+        "🇺🇸 美国 · 家宽 · 05 · TCP": {"type": "Vless"},
+        "🇺🇸 洛杉矶 · 05 · AnyTLS": {"type": "AnyTLS"},
+    }
+    client = MihomoClient(api_url="http://127.0.0.1:9097")
+    fake_status = MihomoStatus(
+        connected=True,
+        api_url="http://127.0.0.1:9097",
+        active_group="🎯 出海总控",
+        current_node="🇯🇵 东京 · 家宽 · 01 · AnyTLS · CD",
+        group_nodes=proxies_map["🎯 出海总控"]["all"],
+    )
+    probed: list[str] = []
+
+    async def fake_delay(node: str, **kwargs):
+        probed.append(node)
+        return {
+            "🇺🇸 美国 · 家宽 · 05 · TCP": 225,
+            "🇺🇸 洛杉矶 · 05 · AnyTLS": 232,
+        }.get(node)
+
+    with (
+        patch.object(client, "get_status", AsyncMock(return_value=fake_status)),
+        patch.object(client, "fetch_proxies_map", AsyncMock(return_value=proxies_map)),
+        patch.object(client, "test_node_delay", side_effect=fake_delay),
+        patch.object(client, "switch_node", AsyncMock(return_value=(True, "已切换"))),
+        patch.object(client, "close_all_connections", AsyncMock(return_value=True)),
+    ):
+        ok, _msg, chosen = asyncio.run(client.test_and_select_best(preferred_group="🎯 出海总控"))
+
+    assert ok is True
+    # Excluded sibling 🇯🇵 东京 · 家宽 · 01 · TCP · CD AND preferred AnyTLS (232) over Vless TCP (225)
+    assert "🇯🇵 东京 · 家宽 · 01 · TCP · CD" not in probed
+    assert chosen == "🇺🇸 洛杉矶 · 05 · AnyTLS"
+
+
+def test_reconnect_flushes_connections_and_diagnose_flush_endpoints(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_NET_GUARD_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("AI_NET_GUARD_STATE_DIR", str(tmp_path / "state"))
+
+    log_file = tmp_path / "language_server.log"
+    log_file.write_text(
+        'ERROR: logging before google.Init: I1205 07:11:50.394121 248154 machine_generate.go:596] '
+        'Run: attempt 1 failed (stream reading error: local error: tls: bad record MAC), retrying in 4s\n',
+        encoding="utf-8",
+    )
+
+    offline_report = DiagnosticReport(
+        timestamp="2026-12-05 07:07:13",
+        overall_status="broken",
+        summary="国内网络断开",
+        proxy_state=ProxyState(effective_proxy_url="http://127.0.0.1:7897", port_listening=True),
+        exit_check=ExitCheck(reachable=False),
+        probes=[
+            ProbeResult("deepseek_direct", "DeepSeek", "direct", "https://api.deepseek.com", False, "fail", 0, 2000, "超时"),
+            ProbeResult("antigravity", "Antigravity", "proxy", "https://antigravity.google", False, "fail", 0, 2000, "超时"),
+            ProbeResult("gemini_api", "Gemini", "proxy", "https://generativelanguage.googleapis.com", False, "fail", 0, 2000, "超时"),
+            ProbeResult("google_204", "Google", "proxy", "https://www.google.com/generate_204", False, "fail", 0, 2000, "超时"),
+        ],
+        cards={},
+        findings=[],
+    )
+    online_report = _healthy_report()
+    fake_mihomo = MihomoStatus(
+        connected=True,
+        api_url="http://127.0.0.1:9097",
+        active_group="🎯 出海总控",
+        current_node="🇺🇸 洛杉矶 · 05 · AnyTLS",
+        group_nodes=["🇺🇸 洛杉矶 · 05 · AnyTLS", "🇸🇬 新加坡 · 家宽 · 02 · AnyTLS"],
+    )
+
+    cfg = AppConfig(ag_log_path=str(log_file), ag_watchdog_enabled=False, mihomo_group="🎯 出海总控")
+    with (
+        patch(
+            "ai_net_guard.monitor.run_full_diagnostics",
+            AsyncMock(side_effect=[offline_report, online_report, online_report]),
+        ),
+        patch("ai_net_guard.mihomo.MihomoClient.get_status", AsyncMock(return_value=fake_mihomo)),
+        patch(
+            "ai_net_guard.mihomo.MihomoClient.fetch_proxies_map",
+            AsyncMock(return_value={"🇺🇸 洛杉矶 · 05 · AnyTLS": {"type": "AnyTLS"}}),
+        ),
+        patch(
+            "ai_net_guard.mihomo.MihomoClient.get_connections",
+            AsyncMock(
+                return_value=[
+                    {
+                        "host": "daily-cloudcode-pa.googleapis.com",
+                        "process": "language_server",
+                        "rule": "DOMAIN-SUFFIX",
+                        "chains": ["🇺🇸 洛杉矶 · 05 · AnyTLS", "🎯 出海总控"],
+                        "upload": 12000000,
+                        "download": 140000,
+                    }
+                ]
+            ),
+        ),
+        patch("ai_net_guard.mihomo.MihomoClient.close_all_connections", AsyncMock(return_value=True)) as mock_close,
+        patch("ai_net_guard.mihomo.MihomoClient.test_and_select_best") as mock_select,
+    ):
+        monitor = NetworkMonitor(config=cfg)
+        # Step 1: offline
+        asyncio.run(monitor.check_once(trigger_auto_heal=True))
+        assert monitor._was_domestic_offline is True
+        mock_close.assert_not_awaited()
+
+        # Step 2: back online -> auto-flushes stale sockets without switching node
+        asyncio.run(monitor.check_once(trigger_auto_heal=True))
+        assert monitor._was_domestic_offline is False
+        mock_close.assert_awaited_once()
+        mock_select.assert_not_called()
+
+        # Step 3: FastAPI endpoints GET /api/antigravity/diagnose & POST /api/antigravity/flush-connections
+        app = create_app(config=cfg, start_monitor=False)
+        with TestClient(app) as tc:
+            diag = tc.get("/api/antigravity/diagnose")
+            assert diag.status_code == 200
+            dj = diag.json()
+            assert dj["diagnosis_layer"] == "layer1_proxy_stream"
+            assert dj["current_protocol"] == "AnyTLS"
+            assert dj["log_summary"]["error_breakdown"]["tls_bad_record_mac"] == 1
+            assert len(dj["antigravity_connections"]) == 1
+
+            fl = tc.post("/api/antigravity/flush-connections", json={"reason": "test-flush"})
+            assert fl.status_code == 200
+            assert fl.json()["result"]["ok"] is True
+            assert fl.json()["result"]["current_node"] == "🇺🇸 洛杉矶 · 05 · AnyTLS"
+
+
+def test_flush_grace_window_ignores_self_inflicted_eofs(tmp_path: Path) -> None:
+    log_file = tmp_path / "language_server.log"
+    log_file.write_text("", encoding="utf-8")
+
+    wd = AntigravityWatchdog(
+        log_path=log_file,
+        eof_threshold=3,
+        window_sec=420,
+        cooldown_sec=300,
+        seek_to_end=False,
+    )
+
+    # 1) After mark_healed(), EOFs within 20s must be consumed & ignored
+    wd.mark_healed(ok=True, message="switched", selected_node="东京 AnyTLS", now_mono=100.0)
+    with log_file.open("a", encoding="utf-8") as fh:
+        fh.write(RETRY_EOF_LINE * 3 + TERMINAL_EOF_LINE)
+
+    res_grace = wd.poll(now_mono=105.0)
+    assert res_grace["new_eofs"] == 0
+    assert res_grace["recent_eof_count"] == 0
+    assert res_grace["saw_terminal_error"] is False
+    assert res_grace["should_heal"] is False
+    assert res_grace["status"]["in_flush_grace"] is True
+
+    # 2) Even after cooldown expires, those already-consumed grace EOFs do NOT trigger a chained heal
+    res_later = wd.poll(now_mono=450.0)
+    assert res_later["recent_eof_count"] == 0
+    assert res_later["should_heal"] is False
+    assert res_later["status"]["in_flush_grace"] is False
+
+    # 3) After suppress_after_flush(), EOFs inside 20s are ignored, and EOFs after 20s are counted
+    wd.suppress_after_flush(grace_sec=20.0, now_mono=500.0)
+    with log_file.open("a", encoding="utf-8") as fh:
+        fh.write(RETRY_EOF_LINE * 3)
+    assert wd.poll(now_mono=510.0)["recent_eof_count"] == 0
+
+    with log_file.open("a", encoding="utf-8") as fh:
+        fh.write(RETRY_EOF_LINE * 3)
+    res_after = wd.poll(now_mono=525.0)
+    assert res_after["recent_eof_count"] == 3
+    assert res_after["should_heal"] is True

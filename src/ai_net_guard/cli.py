@@ -19,6 +19,7 @@ from .config import get_state_dir, load_config
 from .diagnostics import DiagnosticReport, run_full_diagnostics
 from .mihomo import MihomoClient
 from .server import create_app, get_override_script_path
+from .speedtest import SpeedtestManager
 
 LAUNCHD_LABEL = "com.panyuanhao.ai-net-guard"
 
@@ -62,7 +63,12 @@ def _print_report(report: DiagnosticReport) -> None:
                 f"  {icon.get(st, '⚪')} 第{step.get('step','')}步 {step.get('title',''):<12} | {step.get('metric',''):<18} | {step.get('summary','')}"
             )
 
-    print("\n[双视角出口 IP 体检]")
+    print("\n[双视角出口与本地基础网络]")
+    ln = report.local_network
+    if ln.lan_ip or ln.network_label:
+        gw_s = f"{ln.gateway_ms} ms" if ln.gateway_ms is not None else "--"
+        dom_p = f"{ln.domestic_ping_ms} ms (丢包 {ln.domestic_loss_pct or 0.0}%)" if ln.domestic_ping_ms is not None else "--"
+        print(f"  📶 本地接入网络 : {ln.network_label} ({ln.interface}: {ln.lan_ip or '--'}) | 网关: {gw_s} | 国内骨干: {dom_p}")
     dom = report.domestic_ip
     if dom.reachable:
         print(f"  {dom.flag} 国内直连出口 : {dom.ip} ({dom.country} {dom.region} {dom.city} · {dom.isp})")
@@ -245,6 +251,40 @@ def cmd_export_override(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_speedtest(args: argparse.Namespace) -> int:
+    import threading
+
+    done = threading.Event()
+    result_holder: dict[str, object] = {}
+
+    def _on_done(res: dict[str, object]) -> None:
+        result_holder.update(res)
+        done.set()
+
+    mgr = SpeedtestManager()
+    ok, msg = mgr.start(mode=args.mode, tag=args.tag, on_complete=_on_done)
+    if not ok:
+        print(f"❌ 无法启动测速: {msg}", file=sys.stderr)
+        return 1
+
+    print(f"🚀 已启动 [{args.mode} / {args.tag}] 国内网络测速，请稍候...")
+    done.wait(timeout=60.0)
+    if result_holder.get("ok") is False or not result_holder:
+        print(f"❌ 测速失败: {result_holder.get('error', '超时')}", file=sys.stderr)
+        return 1
+
+    print(f"  结论    : [{result_holder.get('verdict_level')}] {result_holder.get('verdict_text')}")
+    print(f"  建议    : {result_holder.get('verdict_tip')}")
+    print(f"  网络    : {result_holder.get('network_label')} · {result_holder.get('carrier')}")
+    print(f"  基站延迟: {result_holder.get('tower_avg_ms')} ms (抖动 {result_holder.get('tower_jitter_ms')} ms · 丢包 {result_holder.get('tower_loss_pct')}%)")
+    if args.mode == "native":
+        print(f"  原生下行: {result_holder.get('native_dl_mbps')} Mbps | 上行: {result_holder.get('upload_mbps')} Mbps | RPM: {result_holder.get('rpm')}")
+    else:
+        print(f"  直连下载: {result_holder.get('direct_dl_mbps')} Mbps | 上传: {result_holder.get('upload_mbps')} Mbps | 代理: {result_holder.get('proxy_dl_mbps')} Mbps")
+    print(f"  本次耗流: ~{result_holder.get('used_mb')} MB")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ai-net", description="AI NetGuard CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -281,6 +321,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_exp = sub.add_parser("export-override", help="显示 Clash Verge 覆写脚本路径")
     p_exp.set_defaults(func=cmd_export_override)
+
+    p_st = sub.add_parser("speedtest", help="执行国内网络与代理测速")
+    p_st.add_argument("--mode", choices=["lite", "native"], default="lite", help="测速档位：lite (~3MB) 或 native (macOS networkQuality)")
+    p_st.add_argument("--tag", default="自动", help="场景标签，如 自动/Wi-Fi/校园网/4G/5G")
+    p_st.set_defaults(func=cmd_speedtest)
 
     return parser
 

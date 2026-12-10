@@ -89,7 +89,7 @@
     }
     .badge.healthy, .badge.ok, .badge.recommended { background: var(--ok-bg); color: #4ade80; border: 1px solid rgba(34,197,94,.35); }
     .badge.degraded, .badge.warn { background: var(--warn-bg); color: #fbbf24; border: 1px solid rgba(245,158,11,.35); }
-    .badge.broken, .badge.fail, .badge.critical, .badge.restricted { background: var(--fail-bg); color: #f87171; border: 1px solid rgba(239,68,68,.35); }
+    .badge.broken, .badge.fail, .badge.critical, .badge.restricted, .badge.danger { background: var(--fail-bg); color: #f87171; border: 1px solid rgba(239,68,68,.35); }
     .badge.info, .badge.normal { background: rgba(59,130,246,.16); color: #60a5fa; border: 1px solid rgba(59,130,246,.35); }
     .panel {
       background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
@@ -192,6 +192,32 @@
     .guide-ol li { margin-bottom: 7px; }
     code { background: var(--panel-3); padding: 2px 6px; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #93c5fd; }
     .muted { color: var(--muted); font-size: 12px; }
+    .kpi-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 960px) { .kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 560px) { .kpi-grid-4 { grid-template-columns: 1fr; } }
+    .kpi-tile { background: var(--panel-2); border: 1px solid var(--border); border-radius: 13px; padding: 13px 15px; display: flex; flex-direction: column; gap: 4px; }
+    .kpi-tile-k { font-size: 11.5px; color: var(--muted); }
+    .kpi-tile-v { font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .kpi-tile-s { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .seg-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .seg-pill {
+      border: 1px solid var(--border); background: var(--panel-3); color: var(--muted);
+      padding: 6px 11px; border-radius: 9px; font-size: 12px; font-weight: 600; cursor: pointer; transition: all .15s ease;
+    }
+    .seg-pill:hover { border-color: var(--border-hi); color: var(--text); }
+    .seg-pill.active { background: rgba(59,130,246,.2); border-color: rgba(96,165,250,.55); color: #fff; }
+    .st-progress {
+      display: none; flex-direction: column; gap: 7px; margin-bottom: 14px; padding: 11px 13px;
+      border-radius: 11px; background: rgba(59,130,246,.1); border: 1px solid rgba(59,130,246,.32);
+    }
+    .st-progress.show { display: flex; }
+    .st-progress-top { display: flex; justify-content: space-between; font-size: 12px; color: #bfdbfe; }
+    .st-progress-track { height: 6px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; }
+    .st-progress-fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #3b82f6, #22c55e); transition: width .3s ease; }
+    .st-verdict-bar {
+      margin-top: 12px; padding: 11px 13px; border-radius: 11px; background: var(--panel-2); border: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12.5px;
+    }
     .toast { position: fixed; right: 20px; bottom: 20px; background: #1e293b; border: 1px solid var(--accent); color: #fff; padding: 11px 16px; border-radius: 11px; font-size: 13px; display: none; z-index: 99; box-shadow: 0 10px 25px rgba(0,0,0,.45); }
   </style>
 </head>
@@ -215,6 +241,7 @@
       </div>
       <div class="actions">
         <button id="btn-check" class="btn primary" onclick="runCheck()">🔍 全面体检</button>
+        <button class="btn" onclick="switchTab('speedtest')">🚀 国内测速</button>
         <button id="btn-heal" class="btn" onclick="runHeal()">⚡ 一键切最优 AI 节点</button>
         <button id="btn-auto" class="btn" onclick="toggleAutoHeal()">自动自愈：--</button>
       </div>
@@ -222,6 +249,7 @@
 
     <div class="tabs" role="tablist">
       <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">🩺 全链路总览</button>
+      <button class="tab-btn" data-tab="speedtest" onclick="switchTab('speedtest')">🚀 基础网络与测速</button>
       <button class="tab-btn" data-tab="ip" onclick="switchTab('ip')">🌍 IP 与出口体检</button>
       <button class="tab-btn" data-tab="sites" onclick="switchTab('sites')">📡 软件与网站连通性</button>
       <button class="tab-btn" data-tab="clash" onclick="switchTab('clash')">🎛️ Clash 控制中心</button>
@@ -259,6 +287,126 @@
           <div class="chart-box" id="chart-box"></div>
           <h2 style="margin-top:16px;"><span>📜 巡检与自愈事件日志</span></h2>
           <div class="event-list" id="events"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-speedtest" class="tab-pane">
+      <div class="panel">
+        <h2>
+          <span>📶 本地基础网络实时体检（来自常驻巡检 · 零额外流量）</span>
+          <span class="badge info" id="base-net-badge">探测中</span>
+        </h2>
+        <div class="kpi-grid-4">
+          <div class="kpi-tile">
+            <span class="kpi-tile-k">接入网络类型</span>
+            <span class="kpi-tile-v" id="base-net-type">--</span>
+            <span class="kpi-tile-s" id="base-net-iface">网卡 --</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-tile-k">本地网关跳数</span>
+            <span class="kpi-tile-v" id="base-gw-ms">-- ms</span>
+            <span class="kpi-tile-s" id="base-gw-sub">网关 -- · 丢包 --</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-tile-k">国内骨干 (223.5.5.5)</span>
+            <span class="kpi-tile-v" id="base-dom-ms">-- ms</span>
+            <span class="kpi-tile-s" id="base-dom-sub">抖动 -- · 丢包 --</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-tile-k">国内直连运营商 / IP</span>
+            <span class="kpi-tile-v" id="base-dom-ip" style="font-size:16px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">--</span>
+            <span class="kpi-tile-s" id="base-dom-carrier">等待检测</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>
+          <span>🚀 国内网络测速台（轻量省流 + 原生满速双档）</span>
+          <div class="seg-bar">
+            <button class="seg-pill active" data-stmode="lite" onclick="selectStMode('lite')">🌿 轻量省流 (~3 MB · 热点友好)</button>
+            <button class="seg-pill" data-stmode="native" id="btn-st-mode-native" onclick="selectStMode('native')">⚡ 原生满速 (macOS networkQuality)</button>
+          </div>
+        </h2>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+          <div class="seg-bar">
+            <span class="muted">场景标签：</span>
+            <button class="seg-pill active" data-sttag="自动" onclick="selectStTag('自动')">自动</button>
+            <button class="seg-pill" data-sttag="Wi-Fi" onclick="selectStTag('Wi-Fi')">Wi-Fi</button>
+            <button class="seg-pill" data-sttag="校园网" onclick="selectStTag('校园网')">校园网</button>
+            <button class="seg-pill" data-sttag="4G" onclick="selectStTag('4G')">4G</button>
+            <button class="seg-pill" data-sttag="5G" onclick="selectStTag('5G')">5G</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span class="muted" id="st-mode-hint">约消耗 3 MB 流量：国内直连 / 基站丢包 / 代理下载对照</span>
+            <button class="btn primary" id="btn-run-speedtest" onclick="runSpeedtest()">🚀 开始测速</button>
+          </div>
+        </div>
+
+        <div class="st-progress" id="st-progress-box">
+          <div class="st-progress-top">
+            <span id="st-stage-text">准备测速...</span>
+            <span id="st-pct-text">0%</span>
+          </div>
+          <div class="st-progress-track">
+            <div class="st-progress-fill" id="st-progress-fill"></div>
+          </div>
+        </div>
+
+        <div class="kpi-grid-4">
+          <div class="kpi-tile">
+            <span class="kpi-tile-k" id="st-k1">国内直连下载</span>
+            <span class="kpi-tile-v" id="st-v1">-- Mbps</span>
+            <span class="kpi-tile-s" id="st-s1">等待测速</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-tile-k" id="st-k2">上传速率</span>
+            <span class="kpi-tile-v" id="st-v2">-- Mbps</span>
+            <span class="kpi-tile-s" id="st-s2">等待测速</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-tile-k" id="st-k3">基站延迟与丢包</span>
+            <span class="kpi-tile-v" id="st-v3">-- ms</span>
+            <span class="kpi-tile-s" id="st-s3">抖动 -- · 丢包 --</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-tile-k" id="st-k4">代理下载 / Google</span>
+            <span class="kpi-tile-v" id="st-v4">-- Mbps</span>
+            <span class="kpi-tile-s" id="st-s4">Google 首包 --</span>
+          </div>
+        </div>
+
+        <div class="st-verdict-bar">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;">
+            <span class="badge info" id="st-verdict-badge">尚未测速</span>
+            <span class="muted" id="st-verdict-tip" style="color:var(--text);">默认轻量省流（~3 MB）适合手机热点；宽带/Wi-Fi 可切「原生满速」测真实带宽。</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span class="muted" id="st-used-mb"></span>
+            <button class="btn sm" onclick="clearSpeedtests()">清空测速</button>
+          </div>
+        </div>
+
+        <div style="margin-top:14px;overflow-x:auto;" id="st-history-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>档位</th>
+                <th>标签</th>
+                <th>时间</th>
+                <th>直连 / 原生下载</th>
+                <th>上传</th>
+                <th>基站延迟 / 丢包</th>
+                <th>代理 / RPM</th>
+                <th>耗流</th>
+              </tr>
+            </thead>
+            <tbody id="st-history-rows">
+              <tr><td colspan="8" class="muted">暂无测速对比记录</td></tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -756,6 +904,8 @@
       `).join('') || '<tr><td colspan="4" class="muted">等待记录首次代理出口 IP...</td></tr>';
 
       renderSites(r.probes);
+      renderBaseNetwork(r);
+      renderSpeedtest(data.speedtest);
 
       const m = data.mihomo || {};
       const mb = document.getElementById('mihomo-badge');
@@ -1009,6 +1159,246 @@
         showToast(data.result?.message || '已触发 Antigravity 节点恢复');
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = '⚡ 立即帮 Antigravity 换节点'; }
+      }
+    }
+
+    let selectedStMode = 'lite';
+    let selectedStTag = '自动';
+    let speedtestPollTimer = null;
+
+    function selectStMode(mode) {
+      selectedStMode = mode;
+      document.querySelectorAll('[data-stmode]').forEach(b => b.classList.toggle('active', b.dataset.stmode === mode));
+      const hint = document.getElementById('st-mode-hint');
+      if (hint) {
+        hint.textContent = mode === 'native'
+          ? '⚠️ 将消耗 30~100+ MB 流量（宽带/Wi-Fi 适用）；若系统代理开启则含代理链路'
+          : '约消耗 3 MB 流量：国内直连 / 基站丢包 / 代理下载对照';
+      }
+    }
+
+    function selectStTag(tag) {
+      selectedStTag = tag;
+      document.querySelectorAll('[data-sttag]').forEach(b => b.classList.toggle('active', b.dataset.sttag === tag));
+    }
+
+    function renderBaseNetwork(r) {
+      const ln = r.local_network || {};
+      const dom = r.domestic_ip || {};
+      const card = (r.cards && r.cards.base_network) || {};
+      const badge = document.getElementById('base-net-badge');
+      if (badge) {
+        const st = card.status || (ln.lan_ip ? 'ok' : 'warn');
+        badge.className = `badge ${st}`;
+        badge.textContent = card.headline || (ln.network_label || '在线');
+      }
+      document.getElementById('base-net-type').textContent = ln.network_label || '未知';
+      document.getElementById('base-net-iface').textContent = `${ln.interface || '--'} · ${ln.lan_ip || '无局域网 IP'}`;
+      document.getElementById('base-gw-ms').textContent = ln.gateway_ms != null ? `${ln.gateway_ms} ms` : '-- ms';
+      document.getElementById('base-gw-sub').textContent = `网关 ${ln.gateway_ip || '--'} · 丢包 ${ln.gateway_loss_pct != null ? ln.gateway_loss_pct + '%' : '--'}`;
+      document.getElementById('base-dom-ms').textContent = ln.domestic_ping_ms != null ? `${ln.domestic_ping_ms} ms` : '-- ms';
+      document.getElementById('base-dom-sub').textContent = `抖动 ${ln.domestic_jitter_ms != null ? ln.domestic_jitter_ms + ' ms' : '--'} · 丢包 ${ln.domestic_loss_pct != null ? ln.domestic_loss_pct + '%' : '--'}`;
+      document.getElementById('base-dom-ip').textContent = dom.reachable ? (dom.ip || '--') : '获取失败';
+      const locStr = [dom.country, dom.region, dom.city, dom.isp].filter(Boolean).join(' · ');
+      document.getElementById('base-dom-carrier').textContent = dom.reachable ? (locStr || '国内直连可达') : (dom.error || '直连异常');
+    }
+
+    function stopSpeedtestPoll() {
+      if (speedtestPollTimer) {
+        clearTimeout(speedtestPollTimer);
+        speedtestPollTimer = null;
+      }
+    }
+
+    function scheduleSpeedtestPoll() {
+      stopSpeedtestPoll();
+      speedtestPollTimer = setTimeout(async () => {
+        try {
+          const res = await fetch('/api/speedtest');
+          const st = await res.json();
+          renderSpeedtest(st);
+          if (!st.running) {
+            stopSpeedtestPoll();
+            refresh();
+          }
+        } catch (_) {
+          scheduleSpeedtestPoll();
+        }
+      }, 1200);
+    }
+
+    function renderSpeedtest(st) {
+      if (!st) return;
+      const nativeBtn = document.getElementById('btn-st-mode-native');
+      if (nativeBtn) {
+        nativeBtn.disabled = st.native_available === false;
+        if (st.native_available === false && selectedStMode === 'native') selectStMode('lite');
+      }
+
+      const running = !!st.running;
+      const runBtn = document.getElementById('btn-run-speedtest');
+      if (runBtn) {
+        runBtn.disabled = running;
+        runBtn.textContent = running ? (st.stage || '⏳ 测速中...') : '🚀 开始测速';
+      }
+
+      const progBox = document.getElementById('st-progress-box');
+      if (progBox) {
+        progBox.classList.toggle('show', running);
+        if (running) {
+          const pct = Math.max(0, Math.min(100, Number(st.progress_pct || 0)));
+          document.getElementById('st-stage-text').textContent = st.stage || '测速中...';
+          document.getElementById('st-pct-text').textContent = `${pct}%`;
+          document.getElementById('st-progress-fill').style.width = `${pct}%`;
+        }
+      }
+
+      if (running) scheduleSpeedtestPoll();
+      else stopSpeedtestPoll();
+
+      const latest = st.latest;
+      const vb = document.getElementById('st-verdict-badge');
+      const vTip = document.getElementById('st-verdict-tip');
+      const usedEl = document.getElementById('st-used-mb');
+
+      if (!latest) {
+        document.getElementById('st-k1').textContent = '国内直连下载';
+        document.getElementById('st-v1').textContent = '-- Mbps';
+        document.getElementById('st-s1').textContent = '等待测速';
+        document.getElementById('st-k2').textContent = '上传速率';
+        document.getElementById('st-v2').textContent = '-- Mbps';
+        document.getElementById('st-s2').textContent = '等待测速';
+        document.getElementById('st-k3').textContent = '基站延迟与丢包';
+        document.getElementById('st-v3').textContent = '-- ms';
+        document.getElementById('st-s3').textContent = '抖动 -- · 丢包 --';
+        document.getElementById('st-k4').textContent = '代理下载 / Google';
+        document.getElementById('st-v4').textContent = '-- Mbps';
+        document.getElementById('st-s4').textContent = 'Google 首包 --';
+        vb.className = 'badge info';
+        vb.textContent = '尚未测速';
+        vTip.textContent = '默认轻量省流（~3 MB）适合手机热点；宽带/Wi-Fi 可切「原生满速」测真实带宽。';
+        usedEl.textContent = '';
+      } else if ((latest.mode || 'lite') === 'native') {
+        document.getElementById('st-k1').textContent = '原生下行带宽';
+        document.getElementById('st-v1').textContent = latest.native_dl_mbps != null ? `${Number(latest.native_dl_mbps).toFixed(2)} Mbps` : '--';
+        document.getElementById('st-s1').textContent = latest.native_dl_kbps != null ? `${Number(latest.native_dl_kbps).toFixed(0)} KB/s · ${latest.proxy_active_during_native ? '含系统代理' : '直连满速'}` : '未测得';
+
+        document.getElementById('st-k2').textContent = '原生上行带宽';
+        document.getElementById('st-v2').textContent = latest.upload_mbps != null ? `${Number(latest.upload_mbps).toFixed(2)} Mbps` : '--';
+        document.getElementById('st-s2').textContent = latest.upload_kbps != null ? `${Number(latest.upload_kbps).toFixed(0)} KB/s` : '未测得';
+
+        document.getElementById('st-k3').textContent = 'Apple 响应度 (RPM)';
+        document.getElementById('st-v3').textContent = latest.rpm != null ? `${latest.rpm} RPM` : '--';
+        document.getElementById('st-s3').textContent = `空载 RTT ${latest.base_rtt_ms != null ? latest.base_rtt_ms + ' ms' : '--'} · 下行 ${latest.dl_rpm ?? '--'} / 上行 ${latest.ul_rpm ?? '--'}`;
+
+        document.getElementById('st-k4').textContent = '基站延迟与丢包';
+        document.getElementById('st-v4').textContent = latest.tower_avg_ms != null ? `${Number(latest.tower_avg_ms).toFixed(1)} ms` : '--';
+        document.getElementById('st-s4').textContent = `抖动 ${latest.tower_jitter_ms ?? '--'} ms · 丢包 ${latest.tower_loss_pct ?? '--'}%`;
+
+        vb.className = `badge ${escapeHtml(latest.verdict_level || 'info')}`;
+        vb.textContent = `[原生 · ${latest.tag || '自动'}] ${latest.verdict_text || '测速完成'}`;
+        const gwTxt = latest.gateway_ms != null ? ` · 网关 ${latest.gateway_ms} ms` : '';
+        vTip.textContent = `${latest.carrier || '未知运营商'}${gwTxt} · ${latest.verdict_tip || ''}`;
+        usedEl.textContent = latest.used_mb != null ? `本次耗流 ~${Number(latest.used_mb).toFixed(2)} MB` : '';
+      } else {
+        document.getElementById('st-k1').textContent = '国内直连下载';
+        document.getElementById('st-v1').textContent = latest.direct_dl_mbps != null ? `${Number(latest.direct_dl_mbps).toFixed(2)} Mbps` : '不通';
+        const srcTxt = latest.direct_source ? ` · ${latest.direct_source}` : '';
+        document.getElementById('st-s1').textContent = latest.direct_dl_kbps != null
+          ? `${Number(latest.direct_dl_kbps).toFixed(0)} KB/s · 首包 ${latest.direct_ttfb_ms ?? '--'} ms${srcTxt}`
+          : '直连下载失败';
+
+        document.getElementById('st-k2').textContent = '上传速率';
+        document.getElementById('st-v2').textContent = latest.upload_mbps != null ? `${Number(latest.upload_mbps).toFixed(2)} Mbps` : '不通';
+        const viaTxt = latest.upload_via === 'proxy' ? ' · 经代理' : (latest.upload_via === 'direct' ? ' · 直连' : '');
+        document.getElementById('st-s2').textContent = latest.upload_kbps != null ? `${Number(latest.upload_kbps).toFixed(0)} KB/s${viaTxt}` : '上传测试失败';
+
+        document.getElementById('st-k3').textContent = '基站延迟与丢包';
+        document.getElementById('st-v3').textContent = latest.tower_avg_ms != null ? `${Number(latest.tower_avg_ms).toFixed(1)} ms` : '超时';
+        document.getElementById('st-s3').textContent = `抖动 ${latest.tower_jitter_ms ?? '--'} ms · 丢包 ${latest.tower_loss_pct ?? '--'}%`;
+
+        document.getElementById('st-k4').textContent = '代理下载 / Google';
+        document.getElementById('st-v4').textContent = latest.proxy_dl_mbps != null ? `${Number(latest.proxy_dl_mbps).toFixed(2)} Mbps` : (latest.proxy_ok ? '已通' : '未通/无代理');
+        document.getElementById('st-s4').textContent = latest.proxy_ok
+          ? `Google 首包 ${latest.google_ttfb_ms ?? '--'} ms`
+          : '代理未连接或 Google 超时';
+
+        vb.className = `badge ${escapeHtml(latest.verdict_level || 'info')}`;
+        vb.textContent = `[轻量 · ${latest.tag || '自动'}] ${latest.verdict_text || '测速完成'}`;
+        const gwTxt = latest.gateway_ms != null ? ` · 网关 ${latest.gateway_ms} ms` : '';
+        vTip.textContent = `${latest.carrier || '未知运营商'}${gwTxt} · ${latest.verdict_tip || ''}`;
+        usedEl.textContent = latest.used_mb != null ? `本次耗流 ~${Number(latest.used_mb).toFixed(2)} MB` : '';
+      }
+
+      if (st.error) {
+        vb.className = 'badge warn';
+        vb.textContent = '最近测速异常';
+        vTip.textContent = st.error;
+      }
+
+      const hist = st.history || [];
+      const tbody = document.getElementById('st-history-rows');
+      if (!hist.length) {
+        tbody.innerHTML = '<tr><td colspan="8" class="muted">暂无测速对比记录</td></tr>';
+      } else {
+        tbody.innerHTML = hist.map(item => {
+          const isNative = (item.mode || 'lite') === 'native';
+          const dlVal = isNative ? item.native_dl_mbps : item.direct_dl_mbps;
+          const dlStr = dlVal != null ? `${Number(dlVal).toFixed(2)} Mbps` : '--';
+          const ulStr = item.upload_mbps != null ? `${Number(item.upload_mbps).toFixed(2)} Mbps` : '--';
+          const twStr = `${item.tower_avg_ms != null ? Number(item.tower_avg_ms).toFixed(1) + ' ms' : '--'} / ${item.tower_loss_pct != null ? item.tower_loss_pct + '%' : '--'}`;
+          const col7 = isNative
+            ? `${item.rpm != null ? item.rpm + ' RPM' : '--'} / ${item.proxy_active_during_native ? '代理' : '直连'}`
+            : `${item.proxy_dl_mbps != null ? Number(item.proxy_dl_mbps).toFixed(2) + ' Mbps' : '--'} / ${item.google_ttfb_ms != null ? item.google_ttfb_ms + ' ms' : '--'}`;
+          const usedStr = item.used_mb != null ? `${Number(item.used_mb).toFixed(2)} MB` : '--';
+          return `<tr>
+            <td><span class="badge ${isNative ? 'warn' : 'info'}">${isNative ? '原生' : '轻量'}</span></td>
+            <td><span class="badge normal">${escapeHtml(item.tag || '自动')}</span></td>
+            <td class="muted" style="font-family:ui-monospace,monospace;">${escapeHtml(item.ts || '')}</td>
+            <td>${escapeHtml(dlStr)}</td>
+            <td>${escapeHtml(ulStr)}</td>
+            <td>${escapeHtml(twStr)}</td>
+            <td>${escapeHtml(col7)}</td>
+            <td>${escapeHtml(usedStr)}</td>
+          </tr>`;
+        }).join('');
+      }
+    }
+
+    async function runSpeedtest() {
+      const btn = document.getElementById('btn-run-speedtest');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/speedtest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: selectedStMode, tag: selectedStTag })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          const err = data.detail?.error || data.error || '启动测速失败';
+          showToast(err);
+          if (btn) btn.disabled = false;
+          return;
+        }
+        if (data.snapshot) render(data.snapshot);
+        else if (data.speedtest) renderSpeedtest(data.speedtest);
+        showToast(selectedStMode === 'native' ? '⚡ 已启动 macOS 原生满速测速（约 15 秒）' : `🌿 已启动 [${selectedStTag}] 轻量测速（约 3 MB）`);
+      } catch (e) {
+        showToast('启动测速失败：' + e.message);
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function clearSpeedtests() {
+      try {
+        const res = await fetch('/api/speedtest/clear', { method: 'POST' });
+        const data = await res.json();
+        if (data.snapshot) render(data.snapshot);
+        else if (data.speedtest) renderSpeedtest(data.speedtest);
+        showToast('已清空测速历史记录');
+      } catch (e) {
+        showToast('清空测速失败：' + e.message);
       }
     }
 
