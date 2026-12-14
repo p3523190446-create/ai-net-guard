@@ -32,7 +32,9 @@ from .diagnostics import (
     probe_single_target,
     run_full_diagnostics,
 )
+from .feishu_bot import FeishuBotService
 from .mihomo import MihomoClient, MihomoStatus, node_exit_family, resolve_leaf_node
+from .outing import OutingManager
 from .speedtest import SpeedtestManager
 
 
@@ -105,6 +107,7 @@ class NetworkMonitor:
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
         self._last_notify_at: dict[str, float] = {}
+        self._check_cycle: int = 0
         self.ag_watchdog = AntigravityWatchdog(
             log_path=self.config.ag_log_path,
             enabled=self.config.ag_watchdog_enabled,
@@ -115,6 +118,8 @@ class NetworkMonitor:
             cn_threshold=self.config.ag_cn_threshold,
             cn_heal_enabled=self.config.ag_cn_heal_enabled,
         )
+        self.outing = OutingManager()
+        self.feishu = FeishuBotService(self)
         self.speedtest = SpeedtestManager()
 
     @staticmethod
@@ -507,6 +512,15 @@ class NetworkMonitor:
                     if self.latest_report is not None:
                         report = self.latest_report
 
+            self._check_cycle += 1
+            if self.outing._read_state() is not None and self._check_cycle % 2 == 1:
+                out_st = self.outing.status(network_healthy=(report.overall_status == "healthy"))
+                pwr = out_st["power"]
+                if pwr.get("ac_connected") is False and pwr.get("battery_pct") is not None and int(pwr["battery_pct"]) < 30:
+                    b_msg = f"⚠️ 外出托管告警：Mac 电源已断开且电量跌至 {pwr['battery_pct']}%，请及时检查充电器"
+                    self._add_event("warn", b_msg)
+                    self.feishu.send_alert("ac_low", b_msg, cooldown_sec=900)
+
             return report
 
     async def _heal_for_antigravity(
@@ -774,11 +788,17 @@ class NetworkMonitor:
                 pass
 
     def start_background(self) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+            self.feishu.start(main_loop=loop)
+        except RuntimeError:
+            pass
         if self._task is None or self._task.done():
             self._stop_event.clear()
             self._task = asyncio.create_task(self._loop())
 
     async def stop_background(self) -> None:
+        self.feishu.stop()
         self._stop_event.set()
         if self._task is not None:
             self._task.cancel()
@@ -787,6 +807,13 @@ class NetworkMonitor:
             except asyncio.CancelledError:
                 pass
             self._task = None
+
+    async def get_outing_status(self) -> dict[str, Any]:
+        """Return outing keep-awake state, hardware power telemetry, and Feishu bridge state."""
+        net_ok = (self.latest_report.overall_status == "healthy") if self.latest_report else None
+        out = self.outing.status(network_healthy=net_ok)
+        out["feishu"] = self.feishu.status_dict()
+        return out
 
     def start_speedtest(self, mode: str = "lite", tag: str = "自动") -> tuple[bool, str]:
         proxy_url = None

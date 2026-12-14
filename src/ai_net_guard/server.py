@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from .config import AppConfig, load_allowed_nodes, load_config
+from .feishu_bot import handle_feishu_command
 from .monitor import NetworkMonitor
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -44,6 +45,25 @@ class ConfigUpdateRequest(BaseModel):
     ag_cn_heal_enabled: bool | None = None
     allowed_nodes_file: str | None = None
     strict_whitelist: bool | None = None
+
+
+class OutingStartRequest(BaseModel):
+    mode: str = "safe_screen_off"
+    duration_minutes: int = 240
+
+
+class FeishuConfigRequest(BaseModel):
+    enabled: bool | None = None
+    app_id: str | None = None
+    app_secret: str | None = None
+    allowed_open_ids: list[str] | None = None
+    notify_chat_id: str | None = None
+    notify_on_alert: bool | None = None
+
+
+class FeishuTestCommandRequest(BaseModel):
+    text: str = "状态"
+    sender_open_id: str = "local_test"
 
 
 class AntigravityRecoverRequest(BaseModel):
@@ -236,5 +256,57 @@ def create_app(config: AppConfig | None = None, start_monitor: bool = True) -> F
         if path.exists():
             return path.read_text(encoding="utf-8")
         return "// clash-ai-override.js not found"
+
+    @app.get("/api/outing")
+    async def api_outing_status() -> dict[str, Any]:
+        return await monitor.get_outing_status()
+
+    @app.post("/api/outing/start")
+    async def api_outing_start(
+        req: Annotated[OutingStartRequest | None, Body()] = None,
+    ) -> dict[str, Any]:
+        mode = req.mode if req else "safe_screen_off"
+        mins = req.duration_minutes if req else 240
+        monitor.outing.start(mode=mode, duration_minutes=mins)
+        monitor._add_event("ok", f"已开启外出托管模式 ({mode}, {mins} 分钟)")
+        return await monitor.get_outing_status()
+
+    @app.post("/api/outing/stop")
+    async def api_outing_stop() -> dict[str, Any]:
+        monitor.outing.stop()
+        monitor._add_event("info", "已关闭外出托管模式")
+        return await monitor.get_outing_status()
+
+    @app.post("/api/outing/display-off")
+    async def api_outing_display_off() -> dict[str, Any]:
+        ok, msg = monitor.outing.display_sleep_now()
+        monitor._add_event("info" if ok else "warn", msg)
+        st = await monitor.get_outing_status()
+        st["display_action"] = {"ok": ok, "message": msg}
+        return st
+
+    @app.get("/api/feishu/status")
+    def api_feishu_status() -> dict[str, Any]:
+        return monitor.feishu.status_dict()
+
+    @app.post("/api/feishu/config")
+    def api_feishu_config(req: FeishuConfigRequest) -> dict[str, Any]:
+        return monitor.feishu.update_config(
+            enabled=req.enabled,
+            app_id=req.app_id,
+            app_secret=req.app_secret,
+            allowed_open_ids=req.allowed_open_ids,
+            notify_chat_id=req.notify_chat_id,
+            notify_on_alert=req.notify_on_alert,
+        )
+
+    @app.post("/api/feishu/test-command")
+    async def api_feishu_test_command(req: FeishuTestCommandRequest) -> dict[str, Any]:
+        return await handle_feishu_command(
+            text=req.text,
+            sender_open_id=req.sender_open_id,
+            monitor=monitor,
+            enforce_whitelist=False,
+        )
 
     return app

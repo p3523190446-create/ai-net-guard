@@ -241,7 +241,7 @@
       </div>
       <div class="actions">
         <button id="btn-check" class="btn primary" onclick="runCheck()">🔍 全面体检</button>
-        <button class="btn" onclick="switchTab('speedtest')">🚀 国内测速</button>
+        <button class="btn" onclick="switchTab('guard')">🛫 外出托管 &amp; 飞书</button>
         <button id="btn-heal" class="btn" onclick="runHeal()">⚡ 一键切最优 AI 节点</button>
         <button id="btn-auto" class="btn" onclick="toggleAutoHeal()">自动自愈：--</button>
       </div>
@@ -249,6 +249,7 @@
 
     <div class="tabs" role="tablist">
       <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">🩺 全链路总览</button>
+      <button class="tab-btn" data-tab="guard" onclick="switchTab('guard')">🛫 外出托管 &amp; 飞书</button>
       <button class="tab-btn" data-tab="speedtest" onclick="switchTab('speedtest')">🚀 基础网络与测速</button>
       <button class="tab-btn" data-tab="ip" onclick="switchTab('ip')">🌍 IP 与出口体检</button>
       <button class="tab-btn" data-tab="sites" onclick="switchTab('sites')">📡 软件与网站连通性</button>
@@ -534,6 +535,115 @@
       </div>
     </section>
 
+    <section id="tab-guard" class="tab-pane">
+      <div class="panel">
+        <h2>
+          <span>🛫 外出熄屏防休眠托管（插电放宿舍跑 AI）</span>
+          <span class="badge info" id="out-status-badge">检测中...</span>
+        </h2>
+        <div class="kpi-grid-4">
+          <div class="kpi-tile">
+            <span class="kpi-tile-k">防休眠守护</span>
+            <span class="kpi-tile-v" id="out-mode-val">未开启</span>
+            <span class="kpi-tile-s" id="out-remain-val">空闲时可能按系统策略休眠</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-tile-k">电源与电量</span>
+            <span class="kpi-tile-v" id="out-power-val">--</span>
+            <span class="kpi-tile-s" id="out-power-sub">AC 供电与电量状态</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-tile-k">锁屏与显示状态</span>
+            <span class="kpi-tile-v" id="out-lock-val">--</span>
+            <span class="kpi-tile-s" id="out-lock-sub">锁屏后代码/SSH/飞书照常运行</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-tile-k">远程控制通道</span>
+            <span class="kpi-tile-v" id="out-rc-val">--</span>
+            <span class="kpi-tile-s" id="out-rc-sub">Antigravity 远控 &amp; 飞书智能体</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:14px;">
+          <select id="out-mode-sel" style="background:#0a1222;border:1px solid var(--border);color:var(--text);border-radius:9px;padding:9px 11px;font-size:13px;">
+            <option value="safe_screen_off">🌙 安全熄屏托管 (-is · 推荐：允许熄屏锁屏，后台全速跑代码/SSH/飞书)</option>
+            <option value="gui_unlocked">🖥️ GUI 防锁亮屏 (-dims · 仅用于必须跑桌面模拟点击，防偷窥需注意)</option>
+          </select>
+          <select id="out-dur-sel" style="background:#0a1222;border:1px solid var(--border);color:var(--text);border-radius:9px;padding:9px 11px;font-size:13px;">
+            <option value="120">2 小时</option>
+            <option value="240" selected>4 小时</option>
+            <option value="480">8 小时</option>
+            <option value="0">不限时（直到手动停止）</option>
+          </select>
+          <button class="btn primary" onclick="startOuting()">🛫 开启外出托管</button>
+          <button class="btn" onclick="triggerDisplayOff()">🌙 立即熄屏</button>
+          <button class="btn danger" onclick="stopOuting()">⏹ 停止托管</button>
+          <button class="btn" onclick="loadOuting()">🔄 刷新</button>
+        </div>
+        <div class="muted" style="font-size:12px;margin-top:10px;">
+          💡 外出请勿合上笔记本盖子（直接点「立即熄屏」即可灭屏省电）；锁屏后纯代码/SSH/飞书不受影响，仅 GUI 鼠标模拟点击会被拦截。
+        </div>
+        <details id="out-checks-details" style="margin-top:12px;">
+          <summary style="cursor:pointer;font-size:12.5px;color:#93c5fd;">🔍 展开电源与物理前提检查项</summary>
+          <div id="outing-checks" style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;"></div>
+        </details>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <h2>
+            <span>🤖 飞书远程控制（国内 WebSocket 直连不掉线）</span>
+            <span class="badge info" id="feishu-badge">待配置</span>
+          </h2>
+          <p class="muted" style="font-size:12.5px;margin-top:0;">
+            采用国内飞书 WebSocket 长连接，无需公网 IP。手机飞书发送「状态 / 外出开启 / 外出关闭 / 熄屏 / 切节点」即可查 Mac 状态并远程控制。
+          </p>
+          <div class="form-grid" style="margin-top:10px;">
+            <div class="field">
+              <label>飞书自建应用 App ID</label>
+              <input id="fs-app-id" type="text" placeholder="cli_a7xxxxxxxxxx">
+            </div>
+            <div class="field">
+              <label>App Secret（留空保持已存密钥）</label>
+              <input id="fs-app-secret" type="password" placeholder="填写或留空">
+            </div>
+            <div class="field">
+              <label>白名单 Open ID（逗号分隔，防误控）</label>
+              <input id="fs-open-ids" type="text" placeholder="ou_xxxxxxxxxxxx">
+            </div>
+            <div class="field">
+              <label>主动告警推送 Chat/Open ID（选填）</label>
+              <input id="fs-notify-id" type="text" placeholder="留空默认推给首个白名单 Open ID">
+            </div>
+          </div>
+          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:12px;">
+            <label style="font-size:13px;display:flex;align-items:center;gap:6px;">
+              <input id="fs-enabled" type="checkbox"> 启用飞书长连接机器人
+            </label>
+            <label style="font-size:13px;display:flex;align-items:center;gap:6px;">
+              <input id="fs-alert" type="checkbox" checked> 外出低电量主动推飞书
+            </label>
+            <button class="btn primary sm" onclick="saveFeishuConfig()">💾 保存并连接飞书</button>
+          </div>
+          <div class="muted" id="feishu-meta" style="font-size:12px;margin-top:10px;">SDK 与连接状态检查中...</div>
+        </div>
+
+        <div class="panel">
+          <h2><span>🧪 本地模拟手机飞书指令测试</span></h2>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <button class="btn sm" onclick="testFeishuCmd('状态')">状态</button>
+            <button class="btn sm" onclick="testFeishuCmd('外出开启')">外出开启</button>
+            <button class="btn sm" onclick="testFeishuCmd('切节点')">切节点</button>
+            <button class="btn sm" onclick="testFeishuCmd('帮助')">帮助</button>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <input id="fs-test-input" type="text" value="状态" placeholder="输入飞书指令..." style="flex:1;background:#0a1222;border:1px solid var(--border);color:var(--text);border-radius:9px;padding:8px 11px;font-size:13px;">
+            <button class="btn primary sm" onclick="testFeishuCmd()">▶ 发送测试</button>
+          </div>
+          <pre id="fs-test-out" style="margin-top:10px;background:#09101d;border:1px solid var(--border);border-radius:10px;padding:12px;font-size:12px;white-space:pre-wrap;min-height:140px;color:#dbeafe;">点击上方按钮，立刻预览飞书收到「Mac 巡检报告」的真实回复格式...</pre>
+        </div>
+      </div>
+    </section>
+
     <section id="tab-learn" class="tab-pane">
       <div class="panel">
         <h2><span>🧭 本平台 4 大高频场景操作速查</span></h2>
@@ -636,10 +746,16 @@
       return { healthy: '全部健康', degraded: '存在隐患', broken: '发现故障', ok: '正常', warn: '警告', fail: '失败' }[st] || st;
     }
 
+    function normalizeTab(name) {
+      return (name === 'outing' || name === 'sessions') ? 'guard' : name;
+    }
+
     function switchTab(name) {
+      name = normalizeTab(name);
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
       document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
       try { localStorage.setItem('ai_net_guard_tab', name); } catch (_) {}
+      if (name === 'guard') loadOuting();
     }
 
     function renderChart(history) {
@@ -1123,6 +1239,7 @@
         healthy: ['ok', '日志正常'],
         watching: ['warn', '轻微波动观察中'],
         stalled: ['fail', '触发防空转切线'],
+        geo_blocked: ['fail', '出口判为CN'],
         disabled: ['info', '已暂停']
       };
       const [cls, label] = statusMap[wd.status] || ['info', wd.status || '未知'];
@@ -1143,6 +1260,125 @@
         parts.push(`最近断流（${wd.last_eof_time}）：${wd.last_eof_detail}`);
       }
       meta.textContent = parts.join(' · ');
+    }
+
+    async function loadOuting() {
+      try {
+        const res = await fetch('/api/outing');
+        renderOuting(await res.json());
+      } catch (e) {
+        showToast('读取外出托管状态失败：' + e.message);
+      }
+    }
+
+    function renderOuting(st) {
+      if (!st) return;
+      const b = document.getElementById('out-status-badge');
+      b.className = `badge ${st.active ? 'ok' : 'info'}`;
+      b.textContent = st.active ? (st.mode === 'safe_screen_off' ? '安全熄屏托管中' : 'GUI 防锁托管中') : '未开启';
+
+      document.getElementById('out-mode-val').textContent = st.active ? (st.mode === 'safe_screen_off' ? '安全熄屏 (-is)' : 'GUI 防锁 (-dims)') : '未开启';
+      document.getElementById('out-remain-val').textContent = st.active
+        ? (st.remaining_sec > 0 ? `剩余 ${Math.floor(st.remaining_sec / 60)} 分钟 · 到期 ${st.expires_at}` : `无限时运行 · 启动于 ${st.started_at}`)
+        : '点击下方按钮即可一键托管';
+
+      const p = st.power || {};
+      const acTxt = p.ac_connected === true ? 'AC 插电中' : (p.ac_connected === false ? '未插电电池' : '未知');
+      document.getElementById('out-power-val').textContent = `${acTxt} · ${p.battery_pct ?? '--'}%`;
+      document.getElementById('out-power-sub').textContent = `插电默认 sleep=${p.ac_sleep ?? '--'} · 电池 sleep=${p.battery_sleep ?? '--'}`;
+      document.getElementById('out-lock-val').textContent = p.screen_locked ? '🔒 已锁屏' : '🔓 未锁屏';
+      document.getElementById('out-lock-sub').textContent = p.screen_locked ? '代码/终端/SSH/飞书正常运行中（GUI 点击已拦截）' : '屏幕解锁中，可随时点「立即熄屏」';
+
+      const fs = st.feishu || {};
+      document.getElementById('out-rc-val').textContent = fs.connected ? '飞书已连 + AG远控' : (p.remote_control_enabled ? 'AG 远控已启用' : '仅本地');
+      document.getElementById('out-rc-sub').textContent = fs.connected ? '手机飞书可直连 Mac' : (p.remote_control_hostname || '可配置飞书长连接');
+
+      const checksEl = document.getElementById('outing-checks');
+      const checks = st.readiness_checks || [];
+      checksEl.innerHTML = checks.map(c => `
+        <div class="finding" style="margin-bottom:0;">
+          <div class="finding-title"><span class="badge ${escapeHtml(c.status)}">${escapeHtml(c.status.toUpperCase())}</span>${escapeHtml(c.label)}</div>
+          <div class="finding-detail">${escapeHtml(c.detail)}</div>
+        </div>
+      `).join('');
+      const checksDet = document.getElementById('out-checks-details');
+      if (checksDet && checks.some(c => c.status === 'fail' || c.status === 'warn')) {
+        checksDet.open = true;
+      }
+
+      const fBadge = document.getElementById('feishu-badge');
+      const fMeta = document.getElementById('feishu-meta');
+      if (fBadge && fMeta) {
+        fBadge.className = `badge ${fs.connected ? 'ok' : (fs.enabled ? 'warn' : 'info')}`;
+        fBadge.textContent = fs.connected ? 'WebSocket 已在线' : (fs.enabled ? '重连/等待凭证' : '未启用');
+        fMeta.textContent = `SDK: ${fs.sdk_installed ? 'lark-oapi 已就绪' : '未安装'} · App ID: ${fs.app_id_preview || '未填'} · 密钥: ${fs.has_secret ? '已保存' : '未填'}${fs.last_error ? ' · ' + fs.last_error : ''}`;
+        if (document.activeElement.id !== 'fs-open-ids' && Array.isArray(fs.allowed_open_ids) && fs.allowed_open_ids.length) {
+          document.getElementById('fs-open-ids').value = fs.allowed_open_ids.join(', ');
+        }
+        if (document.activeElement.id !== 'fs-notify-id' && fs.notify_chat_id) {
+          document.getElementById('fs-notify-id').value = fs.notify_chat_id;
+        }
+        document.getElementById('fs-enabled').checked = !!fs.enabled;
+        document.getElementById('fs-alert').checked = fs.notify_on_alert !== false;
+      }
+    }
+
+    async function startOuting() {
+      const mode = document.getElementById('out-mode-sel').value;
+      const duration_minutes = parseInt(document.getElementById('out-dur-sel').value, 10);
+      const res = await fetch('/api/outing/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, duration_minutes })
+      });
+      renderOuting(await res.json());
+      showToast('✅ 外出托管模式已开启');
+    }
+
+    async function stopOuting() {
+      const res = await fetch('/api/outing/stop', { method: 'POST' });
+      renderOuting(await res.json());
+      showToast('已停止外出防休眠托管');
+    }
+
+    async function triggerDisplayOff() {
+      const res = await fetch('/api/outing/display-off', { method: 'POST' });
+      const data = await res.json();
+      renderOuting(data);
+      showToast(data.display_action?.message || '已触发熄屏');
+    }
+
+    async function saveFeishuConfig() {
+      const app_id = document.getElementById('fs-app-id').value.trim();
+      const app_secret = document.getElementById('fs-app-secret').value.trim();
+      const openIdsRaw = document.getElementById('fs-open-ids').value.trim();
+      const allowed_open_ids = openIdsRaw ? openIdsRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
+      const notify_chat_id = document.getElementById('fs-notify-id').value.trim();
+      const enabled = document.getElementById('fs-enabled').checked;
+      const notify_on_alert = document.getElementById('fs-alert').checked;
+      const payload = { enabled, allowed_open_ids, notify_chat_id, notify_on_alert };
+      if (app_id) payload.app_id = app_id;
+      if (app_secret) payload.app_secret = app_secret;
+      const res = await fetch('/api/feishu/config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+      });
+      const st = await res.json();
+      document.getElementById('fs-app-secret').value = '';
+      loadOuting();
+      showToast(st.connected ? '✅ 飞书智能体已连接在线' : '✅ 飞书配置已保存');
+    }
+
+    async function testFeishuCmd(preset) {
+      const inp = document.getElementById('fs-test-input');
+      const text = preset || inp.value.trim() || '状态';
+      if (preset) inp.value = preset;
+      const outEl = document.getElementById('fs-test-out');
+      outEl.textContent = '正在执行本机巡检并生成飞书回复...';
+      const res = await fetch('/api/feishu/test-command', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text })
+      });
+      const data = await res.json();
+      outEl.textContent = data.reply || JSON.stringify(data, null, 2);
     }
 
     async function triggerAntigravityRecover() {
@@ -1418,11 +1654,18 @@
 
     (function init() {
       try {
-        const saved = localStorage.getItem('ai_net_guard_tab');
-        if (saved && document.getElementById('tab-' + saved)) switchTab(saved);
+        const hashTab = normalizeTab((location.hash || '').replace(/^#/, ''));
+        const saved = normalizeTab(localStorage.getItem('ai_net_guard_tab'));
+        const target = (hashTab && document.getElementById('tab-' + hashTab)) ? hashTab : saved;
+        if (target && document.getElementById('tab-' + target)) switchTab(target);
       } catch (_) {}
       refresh();
-      setInterval(refresh, 15000);
+      setInterval(() => {
+        refresh();
+        if (document.getElementById('tab-guard')?.classList.contains('active')) {
+          loadOuting();
+        }
+      }, 15000);
     })();
   </script>
 </body>
