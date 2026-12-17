@@ -109,3 +109,9 @@ curl -sS -A "clash-verge/v2.5.10" \
 proxyctl status   # 查看系统代理、环境变量、链路层级与海外/国内实测
 curl -s http://127.0.0.1:18888/api/status | jq .report.overall_status
 ```
+
+## 2026-12-17 天机续购新套餐
+
+- 订阅链接不变（仍为同一份天机 TIANJI 订阅 URL，复用 Clash Verge 原 profile `AiNeticf4goQnYSr55hIk`），续购后套餐切换为 **500GB**、**2027-01-17 到期**，共 **73 个节点**（VLESS 39 / Hysteria2 21 / AnyTLS 12 / reject 1）。
+- 原套餐中的「家宽」节点已在机场侧下线（返回 503），新套餐不再包含家宽节点；其余非家宽节点名称与凭据保持一致，当前出口节点（如 `🇺🇸 圣何塞 · 07 · AnyTLS`）无缝续用。
+- 已清理 `Script.js`（及本仓库 `clash-ai-override.js`）中的 `GEMINI_OK` 白名单，移除全部失效家宽节点，保留新套餐内实际存在的非家宽可用节点。
