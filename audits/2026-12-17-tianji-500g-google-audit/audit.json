@@ -1,0 +1,453 @@
+{
+  "audited_at": "2026-12-17",
+  "subscription_plan": "天机 500GB (expire 2027-01-17)",
+  "results": [
+    {
+      "family": "⚡ 优选 🇯🇵 · 01",
+      "representative": "⚡ 优选 🇯🇵 · 01",
+      "members": [
+        "⚡ 优选 🇯🇵 · 01"
+      ],
+      "delay_ms": null,
+      "verdict": "UNREACHABLE",
+      "ip": "",
+      "ip_cc": "",
+      "google_country": "",
+      "gemini_status": 0,
+      "gemini_supported": false
+    },
+    {
+      "family": "⚡ 优选 🇯🇵 · 02",
+      "representative": "⚡ 优选 🇯🇵 · 02",
+      "members": [
+        "⚡ 优选 🇯🇵 · 02"
+      ],
+      "delay_ms": null,
+      "verdict": "UNREACHABLE",
+      "ip": "",
+      "ip_cc": "",
+      "google_country": "",
+      "gemini_status": 0,
+      "gemini_supported": false
+    },
+    {
+      "family": "⚡ 优选 🇯🇵 · 03",
+      "representative": "⚡ 优选 🇯🇵 · 03",
+      "members": [
+        "⚡ 优选 🇯🇵 · 03"
+      ],
+      "delay_ms": null,
+      "verdict": "UNREACHABLE",
+      "ip": "",
+      "ip_cc": "",
+      "google_country": "",
+      "gemini_status": 0,
+      "gemini_supported": false
+    },
+    {
+      "family": "⚡ 优选 🇯🇵 · 04",
+      "representative": "⚡ 优选 🇯🇵 · 04",
+      "members": [
+        "⚡ 优选 🇯🇵 · 04"
+      ],
+      "delay_ms": null,
+      "verdict": "UNREACHABLE",
+      "ip": "",
+      "ip_cc": "",
+      "google_country": "",
+      "gemini_status": 0,
+      "gemini_supported": false
+    },
+    {
+      "family": "⚡ 优选 🇯🇵 · 05",
+      "representative": "⚡ 优选 🇯🇵 · 05",
+      "members": [
+        "⚡ 优选 🇯🇵 · 05"
+      ],
+      "delay_ms": null,
+      "verdict": "UNREACHABLE",
+      "ip": "",
+      "ip_cc": "",
+      "google_country": "",
+      "gemini_status": 0,
+      "gemini_supported": false
+    },
+    {
+      "family": "⚡ 优选 🇯🇵 · 06",
+      "representative": "⚡ 优选 🇯🇵 · 06",
+      "members": [
+        "⚡ 优选 🇯🇵 · 06"
+      ],
+      "delay_ms": null,
+      "verdict": "UNREACHABLE",
+      "ip": "",
+      "ip_cc": "",
+      "google_country": "",
+      "gemini_status": 0,
+      "gemini_supported": false
+    },
+    {
+      "family": "⚡ 优选 🇯🇵 · 07",
+      "representative": "⚡ 优选 🇯🇵 · 07",
+      "members": [
+        "⚡ 优选 🇯🇵 · 07"
+      ],
+      "delay_ms": 1467,
+      "verdict": "CLEAN",
+      "ip": "161.33.9.1",
+      "ip_cc": "JP",
+      "isp": "Oracle Corporation",
+      "google_country": "Japan",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "⚡ 优选 🇯🇵 · 08",
+      "representative": "⚡ 优选 🇯🇵 · 08",
+      "members": [
+        "⚡ 优选 🇯🇵 · 08"
+      ],
+      "delay_ms": 1409,
+      "verdict": "CLEAN",
+      "ip": "161.33.9.1",
+      "ip_cc": "JP",
+      "isp": "Oracle Corporation",
+      "google_country": "Japan",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "⚡ 优选 🇯🇵 · 09",
+      "representative": "⚡ 优选 🇯🇵 · 09",
+      "members": [
+        "⚡ 优选 🇯🇵 · 09"
+      ],
+      "delay_ms": 1343,
+      "verdict": "CLEAN",
+      "ip": "161.33.9.1",
+      "ip_cc": "JP",
+      "isp": "Oracle Corporation",
+      "google_country": "Japan",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "⚡ 优选 🇯🇵 · 10",
+      "representative": "⚡ 优选 🇯🇵 · 10",
+      "members": [
+        "⚡ 优选 🇯🇵 · 10"
+      ],
+      "delay_ms": 2500,
+      "verdict": "CLEAN",
+      "ip": "161.33.9.1",
+      "ip_cc": "JP",
+      "isp": "Oracle Corporation",
+      "google_country": "Japan",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇹🇼 台湾 01",
+      "representative": "🇹🇼 台湾 · 01 · TCP",
+      "members": [
+        "🇹🇼 台湾 · 01 · Hy2",
+        "🇹🇼 台湾 · 01 · Hy2 · 抗封",
+        "🇹🇼 台湾 · 01 · TCP"
+      ],
+      "delay_ms": 1181,
+      "verdict": "CLEAN",
+      "ip": "45.207.158.199",
+      "ip_cc": "TW",
+      "isp": "Akile LTD",
+      "google_country": "",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇸🇬 新加坡 01",
+      "representative": "🇸🇬 新加坡 · 01 · TCP",
+      "members": [
+        "🇸🇬 新加坡 · 01 · Hy2",
+        "🇸🇬 新加坡 · 01 · Hy2 · 抗封",
+        "🇸🇬 新加坡 · 01 · TCP"
+      ],
+      "delay_ms": 516,
+      "verdict": "CLEAN",
+      "ip": "147.90.205.240",
+      "ip_cc": "SG",
+      "isp": "Ultahost, Inc.",
+      "google_country": "Vietnam",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇸🇬 新加坡",
+      "representative": "🇸🇬 新加坡 · 优化 · AnyTLS",
+      "members": [
+        "🇸🇬 新加坡 · 优化 · Hy2 · 抗封",
+        "🇸🇬 新加坡 · 优化 · AnyTLS"
+      ],
+      "delay_ms": 381,
+      "verdict": "CLEAN",
+      "ip": "216.195.196.218",
+      "ip_cc": "SG",
+      "isp": "Panstar Cloud Limited",
+      "google_country": "Singapore",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇯🇵 东京 11",
+      "representative": "🇯🇵 东京 · 11 · AnyTLS",
+      "members": [
+        "🇯🇵 东京 · 11 · TCP",
+        "🇯🇵 东京 · 11 · Hy2",
+        "🇯🇵 东京 · 11 · Hy2 · 抗封",
+        "🇯🇵 东京 · 11 · AnyTLS"
+      ],
+      "delay_ms": 824,
+      "verdict": "CLEAN",
+      "ip": "199.30.90.187",
+      "ip_cc": "JP",
+      "isp": "Yeah Tech LLC",
+      "google_country": "Japan",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇯🇵 东京 10",
+      "representative": "🇯🇵 东京 · 10 · AnyTLS",
+      "members": [
+        "🇯🇵 东京 · 10 · TCP",
+        "🇯🇵 东京 · 10 · AnyTLS"
+      ],
+      "delay_ms": 436,
+      "verdict": "CLEAN",
+      "ip": "64.204.48.133",
+      "ip_cc": "JP",
+      "isp": "GTT Americas",
+      "google_country": "Japan",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇯🇵 东京 13",
+      "representative": "🇯🇵 东京 · 13 · AnyTLS",
+      "members": [
+        "🇯🇵 东京 · 13 · TCP",
+        "🇯🇵 东京 · 13 · Hy2",
+        "🇯🇵 东京 · 13 · AnyTLS"
+      ],
+      "delay_ms": 373,
+      "verdict": "CLEAN",
+      "ip": "156.231.116.118",
+      "ip_cc": "JP",
+      "isp": "Akile LTD",
+      "google_country": "Japan",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇯🇵 东京 14",
+      "representative": "🇯🇵 东京 · 14 · AnyTLS",
+      "members": [
+        "🇯🇵 东京 · 14 · Hy2",
+        "🇯🇵 东京 · 14 · TCP",
+        "🇯🇵 东京 · 14 · AnyTLS"
+      ],
+      "delay_ms": 414,
+      "verdict": "CLEAN",
+      "ip": "154.83.93.216",
+      "ip_cc": "JP",
+      "isp": "Akile LTD",
+      "google_country": "Japan",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇺🇸 圣何塞 07",
+      "representative": "🇺🇸 圣何塞 · 07 · AnyTLS",
+      "members": [
+        "🇺🇸 圣何塞 · 07 · TCP",
+        "🇺🇸 圣何塞 · 07 · AnyTLS"
+      ],
+      "delay_ms": 767,
+      "verdict": "CLEAN",
+      "ip": "107.148.156.228",
+      "ip_cc": "US",
+      "isp": "PEG TECH INC",
+      "google_country": "United States",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇯🇵 东京 16",
+      "representative": "🇯🇵 东京 · 16 · AnyTLS",
+      "members": [
+        "🇯🇵 东京 · 16 · TCP",
+        "🇯🇵 东京 · 16 · Hy2",
+        "🇯🇵 东京 · 16 · AnyTLS",
+        "🇯🇵 东京 · 16 · Hy2 · 抗封"
+      ],
+      "delay_ms": 403,
+      "verdict": "CLEAN",
+      "ip": "45.192.206.99",
+      "ip_cc": "JP",
+      "isp": "Akile LTD",
+      "google_country": "Japan",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇯🇵 东京 19",
+      "representative": "🇯🇵 东京 · 19 · AnyTLS",
+      "members": [
+        "🇯🇵 东京 · 19 · TCP",
+        "🇯🇵 东京 · 19 · AnyTLS"
+      ],
+      "delay_ms": 431,
+      "verdict": "CLEAN",
+      "ip": "77.67.18.109",
+      "ip_cc": "JP",
+      "isp": "Cornseed Limited",
+      "google_country": "Japan",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇺🇸 洛杉矶 08",
+      "representative": "🇺🇸 洛杉矶 · 08 · AnyTLS",
+      "members": [
+        "🇺🇸 洛杉矶 · 08 · TCP",
+        "🇺🇸 洛杉矶 · 08 · Hy2",
+        "🇺🇸 洛杉矶 · 08 · Hy2 · 抗封",
+        "🇺🇸 洛杉矶 · 08 · AnyTLS"
+      ],
+      "delay_ms": 726,
+      "verdict": "CLEAN",
+      "ip": "154.23.242.252",
+      "ip_cc": "US",
+      "isp": "Cogent Communications",
+      "google_country": "United States",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇺🇸 洛杉矶 07",
+      "representative": "🇺🇸 洛杉矶 · 07 · AnyTLS",
+      "members": [
+        "🇺🇸 洛杉矶 · 07 · Hy2 · 抗封",
+        "🇺🇸 洛杉矶 · 07 · AnyTLS"
+      ],
+      "delay_ms": 2679,
+      "verdict": "CLEAN",
+      "ip": "113.20.15.192",
+      "ip_cc": "US",
+      "isp": "Multacom Corporation",
+      "google_country": "United States",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇯🇵 东京 15",
+      "representative": "🇯🇵 东京 · 15 · AnyTLS",
+      "members": [
+        "🇯🇵 东京 · 15 · TCP",
+        "🇯🇵 东京 · 15 · Hy2",
+        "🇯🇵 东京 · 15 · Hy2 · 抗封",
+        "🇯🇵 东京 · 15 · AnyTLS"
+      ],
+      "delay_ms": 458,
+      "verdict": "CLEAN",
+      "ip": "45.192.206.40",
+      "ip_cc": "JP",
+      "isp": "Akile LTD",
+      "google_country": "Japan",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    },
+    {
+      "family": "🇩🇪 德国 01",
+      "representative": "🇩🇪 德国 · 01 · TCP",
+      "members": [
+        "🇩🇪 德国 · 01 · Hy2",
+        "🇩🇪 德国 · 01 · Hy2 · 抗封",
+        "🇩🇪 德国 · 01 · TCP"
+      ],
+      "delay_ms": 816,
+      "verdict": "CLEAN",
+      "ip": "189.24.83.70",
+      "ip_cc": "DE",
+      "isp": "NetLab Global",
+      "google_country": "Germany",
+      "gemini_status": 400,
+      "gemini_supported": true,
+      "gemini_snippet": "{   \"error\": {     \"code\": 400,     \"message\": \"API key not valid. Please pass a valid API key.\",     \"status\": \"INVALID_ARGUMENT\",     \"details\": [       {         \"@type\": \"type."
+    }
+  ],
+  "clean_nodes": [
+    "⚡ 优选 🇯🇵 · 07",
+    "⚡ 优选 🇯🇵 · 08",
+    "⚡ 优选 🇯🇵 · 09",
+    "⚡ 优选 🇯🇵 · 10",
+    "🇹🇼 台湾 · 01 · Hy2",
+    "🇹🇼 台湾 · 01 · Hy2 · 抗封",
+    "🇹🇼 台湾 · 01 · TCP",
+    "🇸🇬 新加坡 · 01 · Hy2",
+    "🇸🇬 新加坡 · 01 · Hy2 · 抗封",
+    "🇸🇬 新加坡 · 01 · TCP",
+    "🇸🇬 新加坡 · 优化 · Hy2 · 抗封",
+    "🇸🇬 新加坡 · 优化 · AnyTLS",
+    "🇯🇵 东京 · 11 · TCP",
+    "🇯🇵 东京 · 11 · Hy2",
+    "🇯🇵 东京 · 11 · Hy2 · 抗封",
+    "🇯🇵 东京 · 11 · AnyTLS",
+    "🇯🇵 东京 · 10 · TCP",
+    "🇯🇵 东京 · 10 · AnyTLS",
+    "🇯🇵 东京 · 13 · TCP",
+    "🇯🇵 东京 · 13 · Hy2",
+    "🇯🇵 东京 · 13 · AnyTLS",
+    "🇯🇵 东京 · 14 · Hy2",
+    "🇯🇵 东京 · 14 · TCP",
+    "🇯🇵 东京 · 14 · AnyTLS",
+    "🇺🇸 圣何塞 · 07 · TCP",
+    "🇺🇸 圣何塞 · 07 · AnyTLS",
+    "🇯🇵 东京 · 16 · TCP",
+    "🇯🇵 东京 · 16 · Hy2",
+    "🇯🇵 东京 · 16 · AnyTLS",
+    "🇯🇵 东京 · 16 · Hy2 · 抗封",
+    "🇯🇵 东京 · 19 · TCP",
+    "🇯🇵 东京 · 19 · AnyTLS",
+    "🇺🇸 洛杉矶 · 08 · TCP",
+    "🇺🇸 洛杉矶 · 08 · Hy2",
+    "🇺🇸 洛杉矶 · 08 · Hy2 · 抗封",
+    "🇺🇸 洛杉矶 · 08 · AnyTLS",
+    "🇺🇸 洛杉矶 · 07 · Hy2 · 抗封",
+    "🇺🇸 洛杉矶 · 07 · AnyTLS",
+    "🇯🇵 东京 · 15 · TCP",
+    "🇯🇵 东京 · 15 · Hy2",
+    "🇯🇵 东京 · 15 · Hy2 · 抗封",
+    "🇯🇵 东京 · 15 · AnyTLS",
+    "🇩🇪 德国 · 01 · Hy2",
+    "🇩🇪 德国 · 01 · Hy2 · 抗封",
+    "🇩🇪 德国 · 01 · TCP"
+  ],
+  "cn_blocked_nodes": []
+}
