@@ -20,6 +20,7 @@ from .agy_bridge import (
     DEFAULT_FEISHU_MAX_CHUNKS,
     AgyRunResult,
     default_machine_name,
+    open_validated_outbound_file,
     resolve_agy_bin,
     run_agy_task,
     split_feishu_chunks,
@@ -68,11 +69,26 @@ except ImportError:  # pragma: no cover
 
 MENTION_PLACEHOLDER_RE = re.compile(r"@_user_\d+\s*")
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
+_HORIZ_SPACE_RE = re.compile(r"[ \t]+")
 _COLON = r"[:：﹕︰]"
 
 QUICK_STATUS_CMDS = frozenset({"状态", "查状态", "查日志", "网络状态", "巡检", "诊断", "status"})
 QUOTA_CMDS = frozenset({"额度", "查额度", "quota", "usage", "/quota", "/usage"})
-QUOTA_REFRESH_CMDS = frozenset({"刷新额度", "额度刷新", "额度 刷新", "查额度 刷新", "quota refresh", "usage refresh"})
+QUOTA_REFRESH_CMDS = frozenset(
+    {
+        "刷新额度",
+        "额度刷新",
+        "额度 刷新",
+        "查额度 刷新",
+        "quota refresh",
+        "usage refresh",
+        "/quota refresh",
+        "/usage refresh",
+    }
+)
+OUTING_START_CMDS = frozenset({"外出", "外出开启", "开启外出", "防休眠", "托管", "开启托管", "安全熄屏托管"})
+OUTING_STOP_CMDS = frozenset({"外出关闭", "关闭外出", "停止托管", "关闭托管", "取消托管", "退出托管"})
+DISPLAY_OFF_CMDS = frozenset({"熄屏", "立即熄屏", "灭屏", "关屏", "锁屏熄屏"})
 NEW_CHAT_CMDS = frozenset({"新对话", "/new", "重置对话", "清空对话"})
 CANCEL_CMDS = frozenset({"取消", "/cancel", "停止任务", "终止任务"})
 TASK_STATUS_CMDS = frozenset({"任务状态", "/task", "进度"})
@@ -314,7 +330,7 @@ async def handle_feishu_command(
         }
 
     raw_clean = _clean_incoming_text(text)
-    cmd = raw_clean.lower()
+    cmd = _HORIZ_SPACE_RE.sub(" ", raw_clean).lower()
 
     if not cmd or cmd in HELP_CMDS:
         return {
@@ -322,6 +338,50 @@ async def handle_feishu_command(
             "authorized": True,
             "route": "builtin",
             "reply": _help_text(machine, cfg.agent_enabled, cfg.allow_exec_mode),
+            "files_to_send": [],
+        }
+
+    if cmd in QUICK_STATUS_CMDS:
+        diag = await monitor.diagnose_antigravity()
+        out = await monitor.get_outing_status()
+        pwr = out["power"]
+        ls = diag.get("log_summary") or {}
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        agy_ok = bool(resolve_agy_bin(cfg.agy_bin))
+        lines = [
+            f"【{machine} 状态巡检 {now_str}】",
+            f"网络：{diag.get('overall_status')}（{diag.get('summary')}）",
+            f"节点：{diag.get('current_node') or '--'} ({diag.get('exit_country') or '--'} {diag.get('exit_ip') or '--'})",
+            f"日志统计(尾500行)：重试 {ls.get('stream_retry_count', 0)} 次 · 终态错误 {ls.get('terminal_error_count', 0)} 次",
+            (
+                f"电源托管：{'开启(' + out['mode'] + ')' if out['active'] else '未开启'} · "
+                f"{'AC插电' if pwr.get('ac_connected') else '电池'} {pwr.get('battery_pct') or '--'}% · "
+                f"{'已锁屏' if pwr.get('screen_locked') else '未锁屏'}"
+            ),
+            f"Antigravity CLI：{'已就绪' if agy_ok else '未检测到'}",
+        ]
+        if enforce_whitelist and not wl and sender_open_id:
+            lines.append(
+                f"\n提示：尚未绑定白名单。你的 Open ID：{sender_open_id}（可在 18888/#guard 一键绑定后开启查资料/执行）。"
+            )
+        return {
+            "ok": True,
+            "authorized": True,
+            "route": "builtin",
+            "reply": "\n".join(lines),
+            "files_to_send": [],
+        }
+
+    # Strict empty-whitelist gate: only HELP and QUICK_STATUS are allowed before owner Open ID is bound
+    if enforce_whitelist and not wl:
+        return {
+            "ok": False,
+            "authorized": False,
+            "route": "builtin",
+            "reply": (
+                f"为保护电脑安全，请先在 18888/#guard 绑定你的 Open ID"
+                f"（{sender_open_id or '未识别'}）后再使用此指令（绑定前仅支持「帮助 / 状态」）。"
+            ),
             "files_to_send": [],
         }
 
@@ -397,17 +457,6 @@ async def handle_feishu_command(
     set_deep_match = MODEL_SET_DEEP_RE.match(raw_clean)
     set_default_match = MODEL_SET_DEFAULT_RE.match(raw_clean)
     if set_deep_match or set_default_match:
-        if enforce_whitelist and not wl:
-            return {
-                "ok": False,
-                "authorized": False,
-                "route": "builtin",
-                "reply": (
-                    f"为保护配置安全，请先在 18888/#guard 绑定你的 Open ID"
-                    f"（{sender_open_id or '未识别'}）后再切换模型。"
-                ),
-                "files_to_send": [],
-            }
         is_deep = set_deep_match is not None
         token = (set_deep_match.group(1) if set_deep_match else set_default_match.group(1)).strip()  # type: ignore[union-attr]
         resolved = resolve_model_alias(token)
@@ -438,17 +487,6 @@ async def handle_feishu_command(
         }
 
     if cmd in QUOTA_CMDS or cmd in QUOTA_REFRESH_CMDS:
-        if enforce_whitelist and not wl:
-            return {
-                "ok": False,
-                "authorized": False,
-                "route": "builtin",
-                "reply": (
-                    f"为保护账号与额度信息安全，请先在 18888/#guard 绑定你的 Open ID"
-                    f"（{sender_open_id or '未识别'}）后再查询额度。"
-                ),
-                "files_to_send": [],
-            }
         force_refresh = cmd in QUOTA_REFRESH_CMDS
         if hasattr(monitor, "get_antigravity_quota"):
             quota = await asyncio.to_thread(monitor.get_antigravity_quota, force_refresh)
@@ -475,17 +513,6 @@ async def handle_feishu_command(
     send_file_match = SEND_FILE_CMD_RE.match(raw_clean)
     if send_file_match:
         target_str = send_file_match.group(1).strip()
-        if enforce_whitelist and not wl:
-            return {
-                "ok": False,
-                "authorized": False,
-                "route": "builtin",
-                "reply": (
-                    f"为保护电脑文件安全，请先在 18888/#guard 绑定你的 Open ID"
-                    f"（{sender_open_id or '未识别'}）后再使用「发文件」。"
-                ),
-                "files_to_send": [],
-            }
         if not target_str:
             return {
                 "ok": False,
@@ -511,7 +538,7 @@ async def handle_feishu_command(
             "files_to_send": [str(valid_path)],
         }
 
-    if "外出关闭" in cmd or "关闭外出" in cmd or "停止托管" in cmd:
+    if cmd in OUTING_STOP_CMDS:
         if sys.platform != "darwin":
             return {
                 "ok": False,
@@ -533,7 +560,7 @@ async def handle_feishu_command(
             "files_to_send": [],
         }
 
-    if "熄屏" in cmd and "开启" not in cmd:
+    if cmd in DISPLAY_OFF_CMDS:
         if sys.platform != "darwin":
             return {
                 "ok": False,
@@ -545,7 +572,7 @@ async def handle_feishu_command(
         ok, msg = monitor.outing.display_sleep_now()
         return {"ok": ok, "authorized": True, "route": "builtin", "reply": msg, "files_to_send": []}
 
-    if cmd in ("外出", "外出开启", "开启外出", "防休眠", "托管", "开启托管"):
+    if cmd in OUTING_START_CMDS:
         if sys.platform != "darwin":
             return {
                 "ok": False,
@@ -588,37 +615,6 @@ async def handle_feishu_command(
             "files_to_send": [],
         }
 
-    if cmd in QUICK_STATUS_CMDS:
-        diag = await monitor.diagnose_antigravity()
-        out = await monitor.get_outing_status()
-        pwr = out["power"]
-        ls = diag.get("log_summary") or {}
-        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        agy_ok = bool(resolve_agy_bin(cfg.agy_bin))
-        lines = [
-            f"【{machine} 状态巡检 {now_str}】",
-            f"网络：{diag.get('overall_status')}（{diag.get('summary')}）",
-            f"节点：{diag.get('current_node') or '--'} ({diag.get('exit_country') or '--'} {diag.get('exit_ip') or '--'})",
-            f"日志统计(尾500行)：重试 {ls.get('stream_retry_count', 0)} 次 · 终态错误 {ls.get('terminal_error_count', 0)} 次",
-            (
-                f"电源托管：{'开启(' + out['mode'] + ')' if out['active'] else '未开启'} · "
-                f"{'AC插电' if pwr.get('ac_connected') else '电池'} {pwr.get('battery_pct') or '--'}% · "
-                f"{'已锁屏' if pwr.get('screen_locked') else '未锁屏'}"
-            ),
-            f"Antigravity CLI：{'已就绪' if agy_ok else '未检测到'}",
-        ]
-        if enforce_whitelist and not wl and sender_open_id:
-            lines.append(
-                f"\n提示：尚未绑定白名单。你的 Open ID：{sender_open_id}（可在 18888/#guard 一键绑定后开启查资料/执行）。"
-            )
-        return {
-            "ok": True,
-            "authorized": True,
-            "route": "builtin",
-            "reply": "\n".join(lines),
-            "files_to_send": [],
-        }
-
     # Tier 2: Headless Antigravity CLI Agent
     if not cfg.agent_enabled:
         return {
@@ -628,18 +624,6 @@ async def handle_feishu_command(
             "reply": (
                 f"[{machine}] 当前未启用 Antigravity Agent，可在 18888/#guard 开启；"
                 "或发送「状态 / 帮助」使用快捷指令。"
-            ),
-            "files_to_send": [],
-        }
-
-    if enforce_whitelist and not wl:
-        return {
-            "ok": False,
-            "authorized": False,
-            "route": "builtin",
-            "reply": (
-                f"为保护电脑安全，请先在 18888/#guard 绑定你的 Open ID"
-                f"（{sender_open_id or '未识别'}）后再启用 Antigravity 查资料/分析。"
             ),
             "files_to_send": [],
         }
@@ -788,6 +772,7 @@ async def handle_feishu_command(
         "machine_name": machine,
         "agy_bin": cfg.agy_bin,
         "fresh_session": fresh_session,
+        "allow_exec_mode": bool(cfg.allow_exec_mode),
     }
 
     if execute_agent_inline:
@@ -798,6 +783,7 @@ async def handle_feishu_command(
             timeout_sec=agent_spec["timeout_sec"],
             machine_name=machine,
             agy_bin=cfg.agy_bin,
+            allow_exec_mode=bool(cfg.allow_exec_mode),
         )
         return {
             "ok": res.ok,
@@ -891,20 +877,39 @@ class FeishuBotService:
             is_running = self._task_pending or (self._active_task is not None and not self._active_task.done())
             if not is_running:
                 return True, f"[{machine}] 当前没有正在运行的 Antigravity 任务。"
-            self._active_proc_holder["cancelled"] = True
+            holder = self._active_proc_holder
+            holder["cancelled"] = True
             task = self._active_task
-            proc = self._active_proc_holder.get("proc")
+            proc = holder.get("proc")
+            pgid = holder.get("pgid")
             loop = self._main_loop
+            loop_running = loop is not None and loop.is_running()
+            if task is None and not loop_running:
+                self._task_pending = False
+                self._active_meta = None
+                self._active_proc_holder = {"proc": None, "pgid": None, "cancelled": False}
+
+        def _force_sync_cleanup() -> None:
+            with self._task_lock:
+                self._task_pending = False
+                self._active_meta = None
+                if self._active_proc_holder is holder:
+                    self._active_proc_holder = {"proc": None, "pgid": None, "cancelled": False}
+            if proc is not None or pgid is not None:
+                terminate_process_group_sync(proc, pgid=pgid)
 
         if task is not None and not task.done():
-            if loop is not None and loop.is_running():
-                loop.call_soon_threadsafe(task.cancel)
+            if loop_running and loop is not None:
+                try:
+                    loop.call_soon_threadsafe(task.cancel)
+                except RuntimeError:
+                    task.cancel()
+                    _force_sync_cleanup()
             else:
                 task.cancel()
-                if proc is not None and getattr(proc, "returncode", None) is None:
-                    terminate_process_group_sync(proc)
-        elif proc is not None and getattr(proc, "returncode", None) is None:
-            terminate_process_group_sync(proc)
+                _force_sync_cleanup()
+        elif not loop_running and (proc is not None or pgid is not None):
+            terminate_process_group_sync(proc, pgid=pgid)
         return True, f"[{machine}] 已发送取消指令，正在终止当前 Antigravity 任务。"
 
     def status_dict(self) -> dict[str, Any]:
@@ -1033,7 +1038,7 @@ class FeishuBotService:
         open_id: str,
     ) -> tuple[bool, str]:
         machine = str(agent_spec.get("machine_name") or self.effective_machine_name())
-        if self._main_loop is None:
+        if self._main_loop is None or self._main_loop.is_closed():
             return False, f"[{machine}] 后台事件循环未就绪。"
 
         with self._task_lock:
@@ -1058,6 +1063,12 @@ class FeishuBotService:
             holder: dict[str, Any] = {"proc": None, "pgid": None, "cancelled": False}
             self._active_proc_holder = holder
 
+        def _reset_pending_locked() -> None:
+            self._task_pending = False
+            self._active_meta = None
+            if self._active_proc_holder is holder:
+                self._active_proc_holder = {"proc": None, "pgid": None, "cancelled": False}
+
         conv_key = chat_id or open_id
         target_id = chat_id or open_id
 
@@ -1075,6 +1086,7 @@ class FeishuBotService:
                     machine_name=machine,
                     agy_bin=str(agent_spec.get("agy_bin") or ""),
                     process_holder=holder,
+                    allow_exec_mode=bool(agent_spec.get("allow_exec_mode", self.config.allow_exec_mode)),
                 )
                 if not is_fresh and res.ok and res.conversation_id and conv_key:
                     with self._task_lock:
@@ -1110,23 +1122,26 @@ class FeishuBotService:
                 await asyncio.to_thread(self._send_text_message, target_id, f"[{machine}] 后台任务异常：{exc}")
             finally:
                 with self._task_lock:
-                    self._active_meta = None
-                    self._task_pending = False
-                    if self._active_proc_holder is holder:
-                        self._active_proc_holder = {"proc": None, "pgid": None, "cancelled": False}
+                    _reset_pending_locked()
 
         def _schedule() -> None:
             with self._task_lock:
                 if holder.get("cancelled"):
-                    self._task_pending = False
-                    self._active_meta = None
-                    if self._active_proc_holder is holder:
-                        self._active_proc_holder = {"proc": None, "pgid": None, "cancelled": False}
+                    _reset_pending_locked()
                     return
-                self._active_task = self._main_loop.create_task(_runner())  # type: ignore[union-attr]
+                try:
+                    self._active_task = self._main_loop.create_task(_runner())  # type: ignore[union-attr]
+                except RuntimeError:
+                    _reset_pending_locked()
+                    return
                 self._task_pending = False
 
-        self._main_loop.call_soon_threadsafe(_schedule)
+        try:
+            self._main_loop.call_soon_threadsafe(_schedule)
+        except RuntimeError:
+            with self._task_lock:
+                _reset_pending_locked()
+            return False, f"[{machine}] 后台事件循环不可用，任务派发失败。"
         return True, ""
 
     def _run_worker(self) -> None:  # pragma: no cover
@@ -1348,12 +1363,12 @@ class FeishuBotService:
         client = self._build_api_client()
         if client is None or not target_id:
             return False
-        valid_path, err = validate_outbound_file(str(file_path))
-        if valid_path is None:
+        valid_path, fh, err = open_validated_outbound_file(str(file_path))
+        if valid_path is None or fh is None:
             self._send_text_message(target_id, f"⚠️ 附件未发送：{err}")
             return False
         try:
-            with valid_path.open("rb") as fh:
+            with fh:
                 upload_req = (
                     CreateFileRequest.builder()
                     .request_body(

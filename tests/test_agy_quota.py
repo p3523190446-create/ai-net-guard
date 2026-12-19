@@ -274,7 +274,7 @@ def test_quota_cache_ttl_hit_refresh_and_bin_invalidation(monkeypatch) -> None:
     assert calls == 3
 
 
-def test_quota_cache_does_not_cache_errors(monkeypatch) -> None:
+def test_quota_cache_negative_caching_ttl_and_refresh_bypass(monkeypatch) -> None:
     seq = [
         {"ok": False, "status": "timeout", "error": "timeout", "gemini": {}, "claude_gpt": {}, "items": [], "min_remaining_pct": None, "raw_lines": []},
         {"ok": True, "status": "ok", "error": "", "gemini": {}, "claude_gpt": {}, "items": [{"remaining_pct": 50}], "min_remaining_pct": 50, "raw_lines": []},
@@ -288,18 +288,42 @@ def test_quota_cache_does_not_cache_errors(monkeypatch) -> None:
         return res
 
     monkeypatch.setattr("ai_net_guard.agy_quota.fetch_agy_quota", fake_fetch)
-    cache = AgyQuotaCache(ttl_sec=15.0)
+    cache = AgyQuotaCache(ttl_sec=15.0, error_ttl_sec=5.0)
 
     first = cache.get()
     assert first["ok"] is False
     assert first["cached"] is False
+    assert calls == 1
+
+    # Within error_ttl_sec, concurrent/repeat callers hit brief negative cache (prevents timeout pile-up)
     second = cache.get()
-    assert second["ok"] is True
-    assert second["cached"] is False
-    assert calls == 2
-    third = cache.get()
+    assert second["ok"] is False
+    assert second["cached"] is True
+    assert second["cache_ttl_sec"] == 5.0
+    assert calls == 1
+
+    # ?refresh=1 bypasses negative cache immediately
+    third = cache.get(refresh=True)
     assert third["ok"] is True
-    assert third["cached"] is True
+    assert third["cached"] is False
+    assert calls == 2
+
+    # Subsequent healthy read hits positive 15s cache
+    fourth = cache.get()
+    assert fourth["ok"] is True
+    assert fourth["cached"] is True
+    assert fourth["cache_ttl_sec"] == 15.0
+    assert calls == 2
+
+    # Also verify expiry after short error_ttl_sec
+    calls = 0
+    short_cache = AgyQuotaCache(ttl_sec=15.0, error_ttl_sec=0.05)
+    assert short_cache.get()["ok"] is False
+    assert short_cache.get()["cached"] is True
+    time.sleep(0.08)
+    recovered = short_cache.get()
+    assert recovered["ok"] is True
+    assert recovered["cached"] is False
     assert calls == 2
 
 
@@ -517,3 +541,89 @@ def test_feishu_quota_commands_strict_whitelist_and_zero_tokens(tmp_path: Path, 
     assert "quota" in help_res["reply"]
     for forbidden in ("**", "`", "###", "---", "→"):
         assert forbidden not in help_res["reply"]
+
+
+def test_fetch_agy_quota_closes_pipes_on_timeout(monkeypatch) -> None:
+    import subprocess as sp
+
+    closed = {"stdout": False, "stderr": False}
+
+    class _FakePipe:
+        def __init__(self, name: str) -> None:
+            self._name = name
+
+        def close(self) -> None:
+            closed[self._name] = True
+
+    class _FakeProc:
+        pid = 999999
+        returncode = None
+
+        def __init__(self) -> None:
+            self.stdout = _FakePipe("stdout")
+            self.stderr = _FakePipe("stderr")
+
+        def communicate(self, timeout: float | None = None):
+            raise sp.TimeoutExpired(cmd=["agy", "usage"], timeout=timeout or 1.0)
+
+    monkeypatch.setattr("ai_net_guard.agy_quota.resolve_agy_bin", lambda _: "/usr/local/bin/agy")
+    monkeypatch.setattr("ai_net_guard.agy_quota.subprocess.Popen", lambda *a, **kw: _FakeProc())
+    monkeypatch.setattr("ai_net_guard.agy_quota.terminate_process_group_sync", lambda *a, **kw: None)
+
+    res = fetch_agy_quota(timeout_sec=1.0)
+    assert res["ok"] is False
+    assert res["status"] == "timeout"
+    assert closed["stdout"] is True
+    assert closed["stderr"] is True
+
+
+def test_format_quota_for_feishu_includes_other_window_for_known_families() -> None:
+    raw = (
+        "Gemini Models\tWeekly Limit Remaining\t25%\t2026-12-22 00:00 CST\n"
+        "Gemini Models\tMonthly Limit Remaining\t72%\t2027-01-01 00:00 CST\n"
+        "Claude and GPT models\tDaily Burst Remaining\t90%\t2026-12-20 12:00 CST\n"
+    )
+    parsed = parse_agy_usage_output(raw)
+    msg = format_quota_for_feishu(parsed, machine_name="Mac")
+    assert "Monthly Limit Remaining" in msg
+    assert "72%" in msg
+    assert "Daily Burst Remaining" in msg
+    assert "90%" in msg
+    for forbidden in ("**", "`", "###", "---", "→"):
+        assert forbidden not in msg
+
+
+def test_feishu_quota_refresh_collapses_spaces_and_guard_ui_poll_interval(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_NET_GUARD_CONFIG_DIR", str(tmp_path / "cfg"))
+    log_file = tmp_path / "language_server.log"
+    log_file.write_text("", encoding="utf-8")
+    monitor = NetworkMonitor(config=AppConfig(ag_log_path=str(log_file)))
+    monitor.outing = OutingManager(state_file=tmp_path / "outing.json", dry_run=True)
+
+    seen_refresh: list[bool] = []
+
+    def fake_quota(refresh: bool = False) -> dict:
+        seen_refresh.append(refresh)
+        parsed = parse_agy_usage_output(REAL_TSV_SAMPLE)
+        return {**parsed, "status": "ok", "error": "", "cached": False, "checked_at": "2026-12-20 04:10:00"}
+
+    monkeypatch.setattr(monitor, "get_antigravity_quota", fake_quota)
+
+    for text_in in ("quota   refresh", "/quota  refresh", "额度   刷新", "查额度\t刷新"):
+        res = asyncio.run(
+            handle_feishu_command(
+                text=text_in,
+                sender_open_id="ou_owner",
+                monitor=monitor,
+                allowed_open_ids=["ou_owner"],
+                enforce_whitelist=True,
+            )
+        )
+        assert res["ok"] is True
+        assert res["route"] == "builtin"
+    assert seen_refresh == [True, True, True, True]
+
+    html_path = Path(__file__).resolve().parents[1] / "src" / "ai_net_guard" / "static" / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+    assert "network_error" in html
+    assert "20000" in html

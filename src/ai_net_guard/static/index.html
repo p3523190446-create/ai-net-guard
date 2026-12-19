@@ -1643,7 +1643,8 @@
           missing_bin: ['info', '未检测到 agy'],
           timeout: ['warn', '查询超时'],
           command_error: ['warn', 'CLI 异常'],
-          parse_error: ['warn', '未解析到额度']
+          parse_error: ['warn', '未解析到额度'],
+          network_error: ['warn', '请求失败']
         };
         const [cls, label] = statusMap[q.status] || ['warn', '查询失败'];
         badge.className = `badge ${cls}`;
@@ -1692,13 +1693,21 @@
       try {
         const url = forceRefresh ? '/api/antigravity/quota?refresh=1' : '/api/antigravity/quota';
         const res = await fetch(url);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
         const data = await res.json();
         renderAntigravityQuota(data);
         if (forceRefresh) {
           showToast(data.ok ? '✅ Antigravity 额度已刷新（0 Token）' : (data.error || '额度查询失败'));
         }
       } catch (e) {
-        if (forceRefresh) showToast('读取 Antigravity 额度失败：' + e.message);
+        renderAntigravityQuota({
+          ok: false,
+          status: 'network_error',
+          error: '读取 Antigravity 额度失败：' + (e?.message || '网络异常')
+        });
+        if (forceRefresh) showToast('读取 Antigravity 额度失败：' + (e?.message || '网络异常'));
       } finally {
         if (forceRefresh && btn) {
           btn.disabled = false;
@@ -2486,11 +2495,13 @@
       refresh();
       setInterval(() => {
         refresh();
+      }, 15000);
+      setInterval(() => {
         if (document.getElementById('tab-guard')?.classList.contains('active')) {
           loadOuting();
           loadAntigravityQuota(false);
         }
-      }, 15000);
+      }, 20000);
     })();
   </script>
 </body>

@@ -13,6 +13,7 @@ from typing import Any
 
 from .agy_bridge import (
     _build_subprocess_env,
+    _resolve_isolated_pgid,
     resolve_agy_bin,
     terminate_process_group_sync,
 )
@@ -225,18 +226,30 @@ def fetch_agy_quota(
         popen_kwargs["start_new_session"] = True
 
     proc: subprocess.Popen[bytes] | None = None
+    recorded_pgid: int | None = None
     try:
         proc = subprocess.Popen([bin_path, "usage"], **popen_kwargs)
+        recorded_pgid = _resolve_isolated_pgid(proc)
         stdout_b, stderr_b = proc.communicate(timeout=clean_timeout)
     except subprocess.TimeoutExpired:
-        if proc is not None:
-            terminate_process_group_sync(proc, grace_sec=termination_grace_sec)
+        if proc is not None or recorded_pgid is not None:
+            terminate_process_group_sync(
+                proc, grace_sec=termination_grace_sec, pgid=recorded_pgid
+            )
         return _error_result(
             "timeout",
             f"查询 Antigravity 额度超时（超过 {clean_timeout:g} 秒），请检查网络或稍后重试。",
         )
     except OSError as exc:
         return _error_result("spawn_error", f"启动 agy usage 失败：{exc}")
+    finally:
+        if proc is not None:
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
     stdout_txt = (stdout_b or b"").decode("utf-8", errors="replace")
     stderr_txt = (stderr_b or b"").decode("utf-8", errors="replace")
@@ -276,21 +289,29 @@ def fetch_agy_quota(
 
 
 class AgyQuotaCache:
-    """Thread-safe short-TTL cache for zero-token `agy usage` queries."""
+    """Thread-safe short-TTL cache (with brief negative caching) for zero-token `agy usage` queries."""
 
-    def __init__(self, ttl_sec: float = 15.0, timeout_sec: float = 12.0) -> None:
+    def __init__(
+        self,
+        ttl_sec: float = 15.0,
+        timeout_sec: float = 12.0,
+        error_ttl_sec: float = 5.0,
+    ) -> None:
         self.ttl_sec = max(1.0, float(ttl_sec))
         self.timeout_sec = max(1.0, float(timeout_sec))
+        self.error_ttl_sec = max(0.0, float(error_ttl_sec))
         self._cache_lock = threading.Lock()
         self._fetch_lock = threading.Lock()
         self._cached_payload: dict[str, Any] | None = None
         self._cached_mono: float = 0.0
+        self._cached_ttl: float = 0.0
         self._cached_bin: str = ""
 
     def clear(self) -> None:
         with self._cache_lock:
             self._cached_payload = None
             self._cached_mono = 0.0
+            self._cached_ttl = 0.0
             self._cached_bin = ""
 
     def _read_fresh(self, agy_bin: str, now: float) -> dict[str, Any] | None:
@@ -298,11 +319,12 @@ class AgyQuotaCache:
             if (
                 self._cached_payload is not None
                 and self._cached_bin == agy_bin
-                and (now - self._cached_mono) < self.ttl_sec
+                and self._cached_ttl > 0.0
+                and (now - self._cached_mono) < self._cached_ttl
             ):
                 payload = copy.deepcopy(self._cached_payload)
                 payload["cached"] = True
-                payload["cache_ttl_sec"] = self.ttl_sec
+                payload["cache_ttl_sec"] = self._cached_ttl
                 payload["cache_age_sec"] = round(max(0.0, now - self._cached_mono), 1)
                 return payload
         return None
@@ -321,13 +343,15 @@ class AgyQuotaCache:
                     return hit
 
             fresh = fetch_agy_quota(agy_bin=clean_bin, timeout_sec=self.timeout_sec)
+            effective_ttl = self.ttl_sec if fresh.get("ok") else self.error_ttl_sec
             fresh["cached"] = False
-            fresh["cache_ttl_sec"] = self.ttl_sec
+            fresh["cache_ttl_sec"] = effective_ttl
             fresh["cache_age_sec"] = 0.0
-            if fresh.get("ok"):
+            if effective_ttl > 0.0:
                 with self._cache_lock:
                     self._cached_payload = copy.deepcopy(fresh)
                     self._cached_mono = time.monotonic()
+                    self._cached_ttl = effective_ttl
                     self._cached_bin = clean_bin
             return fresh
 
@@ -364,8 +388,12 @@ def format_quota_for_feishu(quota: dict[str, Any], machine_name: str = "") -> st
         lines.append(_format_window_line("周额度剩余", claude_gpt.get("weekly")))
         lines.append(_format_window_line("5小时剩余", claude_gpt.get("five_hour")))
 
-    other_items = [it for it in (quota.get("items") or []) if it.get("family") == "other"]
-    for it in other_items:
+    extra_items = [
+        it
+        for it in (quota.get("items") or [])
+        if it.get("family") == "other" or it.get("window") not in ("weekly", "five_hour")
+    ]
+    for it in extra_items:
         lines.append(
             _format_window_line(f"{it.get('group', '其他')} {it.get('window_label', '')}".strip(), it)
         )
