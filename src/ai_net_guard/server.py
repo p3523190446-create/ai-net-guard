@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Body, FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
-from .config import AppConfig, load_allowed_nodes, load_config
+from .clash_manager import (
+    ClashVergeManager,
+    normalize_domain_list,
+    parse_whitelist_import,
+)
+from .config import AppConfig, load_allowed_nodes, load_config, save_allowed_nodes
 from .feishu_bot import handle_feishu_command
 from .monitor import NetworkMonitor
 
@@ -31,11 +38,15 @@ class ConfigUpdateRequest(BaseModel):
     mihomo_secret: str | None = None
     mihomo_group: str | None = None
     auto_heal: bool | None = None
+    manual_lock: bool | None = None
     check_interval_sec: int | None = None
     fail_threshold: int | None = None
     heal_cooldown_sec: int | None = None
     max_heals_per_hour: int | None = None
     max_heals_per_day: int | None = None
+    custom_direct_domains: list[str] | None = None
+    custom_proxy_domains: list[str] | None = None
+    clash_verge_dir: str | None = None
     ag_watchdog_enabled: bool | None = None
     ag_eof_threshold: int | None = None
     ag_eof_window_sec: int | None = None
@@ -79,6 +90,46 @@ class SwitchNodeRequest(BaseModel):
     node: str
 
 
+class SwitchAnyNodeRequest(BaseModel):
+    node: str
+    group: str | None = None
+
+
+class QuarantineClearRequest(BaseModel):
+    include_cn: bool = False
+
+
+class ImportSubscriptionRequest(BaseModel):
+    url: str | None = None
+    yaml_content: str | None = None
+    name: str | None = None
+    activate: bool = True
+    reload_mihomo: bool = True
+
+
+class PoolUpdateRequest(BaseModel):
+    allowed_nodes: list[str] | None = None
+    custom_direct_domains: list[str] | None = None
+    custom_proxy_domains: list[str] | None = None
+    reload_mihomo: bool = True
+
+
+class WhitelistImportRequest(BaseModel):
+    raw_text: str
+    sync_to_clash: bool = True
+    reload_mihomo: bool = True
+
+
+class OverrideUpdateRequest(BaseModel):
+    script: str
+    sync_to_clash: bool = True
+
+
+class RollbackRequest(BaseModel):
+    backup_id: str
+    reload_mihomo: bool = True
+
+
 class ProbeOneRequest(BaseModel):
     key: str
 
@@ -100,6 +151,10 @@ class SpeedtestStartRequest(BaseModel):
 
 def create_app(config: AppConfig | None = None, start_monitor: bool = True) -> FastAPI:
     monitor = NetworkMonitor(config=config or load_config())
+    clash_mgr = ClashVergeManager(
+        config=monitor.config,
+        override_script_path=get_override_script_path(),
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -108,8 +163,9 @@ def create_app(config: AppConfig | None = None, start_monitor: bool = True) -> F
         yield
         await monitor.stop_background()
 
-    app = FastAPI(title="AI NetGuard", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="AI NetGuard", version="0.3.0", lifespan=lifespan)
     app.state.monitor = monitor
+    app.state.clash_manager = clash_mgr
 
     @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def index() -> str:
@@ -252,10 +308,234 @@ def create_app(config: AppConfig | None = None, start_monitor: bool = True) -> F
 
     @app.get("/api/override", response_class=PlainTextResponse)
     async def api_override() -> str:
-        path = get_override_script_path()
+        path = clash_mgr.override_script_path
         if path.exists():
             return path.read_text(encoding="utf-8")
         return "// clash-ai-override.js not found"
+
+    @app.post("/api/override")
+    async def api_override_save(req: OverrideUpdateRequest) -> dict[str, Any]:
+        try:
+            res = clash_mgr.save_raw_override_script(req.script, sync_to_clash=req.sync_to_clash)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        monitor._add_event("ok", f"已保存并同步 Script.js（备份 {res['backup_id']}）")
+        return {**res, "profiles": clash_mgr.get_profiles_overview()}
+
+    @app.post("/api/anti-ban/reset")
+    async def api_anti_ban_reset() -> dict[str, Any]:
+        result = monitor.reset_anti_ban()
+        return {"result": result, "snapshot": monitor.snapshot()}
+
+    @app.post("/api/quarantine/clear")
+    async def api_quarantine_clear(
+        req: Annotated[QuarantineClearRequest | None, Body()] = None,
+    ) -> dict[str, Any]:
+        include_cn = bool(req.include_cn) if req else False
+        result = monitor.clear_quarantine(include_cn=include_cn)
+        return {"result": result, "snapshot": monitor.snapshot()}
+
+    @app.get("/api/clash/profiles")
+    async def api_clash_profiles() -> dict[str, Any]:
+        return clash_mgr.get_profiles_overview()
+
+    @app.post("/api/clash/refresh-subscription")
+    async def api_clash_refresh_subscription() -> dict[str, Any]:
+        try:
+            result = await clash_mgr.refresh_active_subscription(reload_mihomo=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        monitor._add_event("ok" if result.get("ok") else "warn", result.get("message", "已刷新订阅"))
+        await monitor.check_once(trigger_auto_heal=False)
+        return {"result": result, "profiles": clash_mgr.get_profiles_overview(), "snapshot": monitor.snapshot()}
+
+    @app.post("/api/clash/import-subscription")
+    async def api_clash_import_subscription(req: ImportSubscriptionRequest) -> dict[str, Any]:
+        try:
+            if req.url and req.url.strip():
+                result = await clash_mgr.import_subscription_url(
+                    url=req.url,
+                    name=req.name,
+                    activate=req.activate,
+                    reload_mihomo=req.reload_mihomo,
+                )
+            elif req.yaml_content and req.yaml_content.strip():
+                result = await clash_mgr.import_subscription_yaml(
+                    yaml_content=req.yaml_content,
+                    name=req.name or "手动导入配置",
+                    activate=req.activate,
+                    reload_mihomo=req.reload_mihomo,
+                )
+            else:
+                raise HTTPException(status_code=400, detail="请提供订阅 URL 或 YAML 内容")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        monitor._add_event("ok" if result.get("ok") else "warn", result.get("message", "已导入订阅"))
+        if req.activate and req.reload_mihomo:
+            await monitor.check_once(trigger_auto_heal=False)
+        return {"result": result, "profiles": clash_mgr.get_profiles_overview(), "snapshot": monitor.snapshot()}
+
+    @app.get("/api/clash/all-proxies")
+    async def api_clash_all_proxies() -> dict[str, Any]:
+        client = monitor._mihomo_client()
+        leaves, status = await asyncio.gather(
+            client.get_all_leaf_proxies(),
+            client.get_status(preferred_group=monitor.config.mihomo_group),
+        )
+        proxies_map = await client.fetch_proxies_map()
+        allowed_set = set(load_allowed_nodes(monitor.config.allowed_nodes_file))
+        cn_set = set(monitor.cn_blocked_nodes)
+        current_node = status.current_node if status else ""
+        enriched = []
+        for item in leaves:
+            name = item["name"]
+            in_groups = [
+                g
+                for g, meta in proxies_map.items()
+                if g != "GLOBAL"
+                and isinstance(meta, dict)
+                and meta.get("type") == "Selector"
+                and name in (meta.get("all") or [])
+            ]
+            enriched.append(
+                {
+                    **item,
+                    "in_whitelist": name in allowed_set,
+                    "is_cn_blocked": name in cn_set,
+                    "is_current": name == current_node,
+                    "in_groups": in_groups,
+                }
+            )
+        return {
+            "ok": bool(enriched),
+            "current_group": status.active_group if status else "",
+            "current_node": current_node,
+            "total": len(enriched),
+            "alive_count": sum(1 for x in enriched if x["alive"]),
+            "whitelist_count": len(allowed_set),
+            "proxies": enriched,
+        }
+
+    @app.post("/api/mihomo/switch-any")
+    async def api_mihomo_switch_any(req: SwitchAnyNodeRequest) -> dict[str, Any]:
+        result = await monitor.switch_any_node(req.node, group=req.group)
+        return {"result": result, "snapshot": monitor.snapshot()}
+
+    @app.post("/api/mihomo/reload")
+    async def api_mihomo_reload() -> dict[str, Any]:
+        result = await clash_mgr.apply_runtime_yaml(reload_mihomo=True)
+        monitor._add_event("ok" if result.get("ok") else "warn", result.get("message", "已重载 Clash 配置"))
+        if result.get("ok"):
+            monitor.ag_watchdog.suppress_after_flush(grace_sec=20.0)
+            await monitor.check_once(trigger_auto_heal=False)
+        return {"result": result, "snapshot": monitor.snapshot()}
+
+    @app.get("/api/clash/pool")
+    async def api_clash_pool_get() -> dict[str, Any]:
+        allowed = load_allowed_nodes(monitor.config.allowed_nodes_file)
+        return {
+            "allowed_nodes_file": monitor.config.allowed_nodes_file,
+            "strict_whitelist": bool(monitor.config.strict_whitelist),
+            "allowed_nodes": allowed,
+            "whitelist_count": len(allowed),
+            "custom_direct_domains": list(monitor.config.custom_direct_domains),
+            "custom_proxy_domains": list(monitor.config.custom_proxy_domains),
+        }
+
+    @app.post("/api/clash/pool")
+    async def api_clash_pool_save(req: PoolUpdateRequest) -> dict[str, Any]:
+        direct = (
+            normalize_domain_list(req.custom_direct_domains)
+            if req.custom_direct_domains is not None
+            else list(monitor.config.custom_direct_domains)
+        )
+        proxy = (
+            normalize_domain_list(req.custom_proxy_domains)
+            if req.custom_proxy_domains is not None
+            else list(monitor.config.custom_proxy_domains)
+        )
+        if req.custom_direct_domains is not None or req.custom_proxy_domains is not None:
+            monitor.update_config({"custom_direct_domains": direct, "custom_proxy_domains": proxy})
+        try:
+            result = await clash_mgr.save_pool_and_apply(
+                pool_nodes=req.allowed_nodes,
+                custom_direct_domains=direct,
+                custom_proxy_domains=proxy,
+                reload_mihomo=req.reload_mihomo,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        monitor._add_event("ok" if result.get("ok") else "warn", result.get("message", "已更新节点池与规则"))
+        if result.get("ok") and req.reload_mihomo:
+            monitor.ag_watchdog.suppress_after_flush(grace_sec=20.0)
+            await monitor.check_once(trigger_auto_heal=False)
+        return {"result": result, "profiles": clash_mgr.get_profiles_overview(), "snapshot": monitor.snapshot()}
+
+    @app.post("/api/geo-whitelist/import")
+    async def api_geo_whitelist_import(req: WhitelistImportRequest) -> dict[str, Any]:
+        try:
+            nodes = parse_whitelist_import(req.raw_text)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not nodes:
+            raise HTTPException(status_code=400, detail="未解析到任何有效节点名称")
+        if req.sync_to_clash:
+            try:
+                result = await clash_mgr.save_pool_and_apply(
+                    pool_nodes=nodes,
+                    reload_mihomo=req.reload_mihomo,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if result.get("ok") and req.reload_mihomo:
+                await monitor.check_once(trigger_auto_heal=False)
+            monitor._add_event("ok" if result.get("ok") else "warn", f"已导入白名单（{len(nodes)} 节点）· {result.get('message', '')}")
+            return {"ok": bool(result.get("ok")), "count": len(nodes), "nodes": nodes, "result": result, "snapshot": monitor.snapshot()}
+        wl_path = save_allowed_nodes(monitor.config.allowed_nodes_file, nodes)
+        monitor._add_event("ok", f"已导入白名单（{len(nodes)} 节点）至 {wl_path}")
+        return {"ok": True, "count": len(nodes), "nodes": nodes, "whitelist_path": str(wl_path), "snapshot": monitor.snapshot()}
+
+    @app.get("/api/clash/backups")
+    async def api_clash_backups() -> dict[str, Any]:
+        return {"backups": clash_mgr.list_backups()}
+
+    @app.post("/api/clash/rollback")
+    async def api_clash_rollback(req: RollbackRequest) -> dict[str, Any]:
+        result = await clash_mgr.rollback_backup(req.backup_id, reload_mihomo=req.reload_mihomo)
+        monitor._add_event("ok" if result.get("ok") else "warn", result.get("message", "已回滚配置"))
+        if result.get("ok") and req.reload_mihomo:
+            await monitor.check_once(trigger_auto_heal=False)
+        return {"result": result, "profiles": clash_mgr.get_profiles_overview(), "snapshot": monitor.snapshot()}
+
+    @app.get("/api/export/{kind}")
+    async def api_export(kind: str, download: int = Query(default=0)) -> Response:
+        filename = ""
+        content = ""
+        media_type = "text/plain; charset=utf-8"
+        try:
+            if kind == "clash-script":
+                filename = "clash-ai-override.js"
+                media_type = "application/javascript; charset=utf-8"
+                content = clash_mgr.override_script_path.read_text(encoding="utf-8")
+            elif kind == "clash-mi":
+                filename = "NetGuard-ClashMi-Clean.yaml"
+                media_type = "application/x-yaml; charset=utf-8"
+                content = clash_mgr.export_clash_mi_yaml()
+            elif kind == "shadowrocket":
+                filename = "NetGuard-Shadowrocket-Clean.conf"
+                content = clash_mgr.export_shadowrocket_conf(include_subscription_url=True)
+            elif kind == "whitelist":
+                filename = "good_names.json"
+                media_type = "application/json; charset=utf-8"
+                content = json.dumps(load_allowed_nodes(monitor.config.allowed_nodes_file), ensure_ascii=False, indent=2) + "\n"
+            else:
+                raise HTTPException(status_code=404, detail=f"未知导出类型：{kind}")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        headers = {}
+        if download:
+            headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return Response(content=content, media_type=media_type, headers=headers)
 
     @app.get("/api/outing")
     async def api_outing_status() -> dict[str, Any]:

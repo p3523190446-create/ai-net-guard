@@ -143,23 +143,48 @@ function main(config, profileName) {
     tieredNodes.push("DIRECT");
   }
 
-  // ===== 2026-12-01 实测分组（谷歌地区判定）：只让「测试通过」的节点进入可用池，且全部手动选择，不自动切换 =====
-  // 2026-12-17 更新：天机换新套餐（500GB，2027-01-17 到期），原「家宽」节点已全部下线，移除失效家宽节点，仅保留新套餐内实际存在的非家宽可用节点。
-  // 实测：新加坡01/东京11/洛杉矶07/东京家宽04/美国家宽02/04 被谷歌判为 CN；东京12/13 出口在香港；其余为断流或不通。
+  // ===== 2026-12-19 三端统一实测分组（谷歌地区判定）：只让「测试通过且无家宽/无失效优选」的节点进入可用池 =====
+  // 剔除：全部家宽（已下线）、⚡ 优选 🇯🇵 · 01..10（死节点）、香港/CN/MO/RU、新加坡 01（飘移 Vietnam）、备用死节点与 IPv4 Hy2。
+  // <<AI_NET_GUARD_POOL_START>>
   const GEMINI_OK = [
+    "🇸🇬 新加坡 · 优化 · AnyTLS",
+    "🇯🇵 东京 · 15 · AnyTLS",
+    "🇯🇵 东京 · 13 · AnyTLS",
+    "🇯🇵 东京 · 16 · AnyTLS",
+    "🇯🇵 东京 · 11 · AnyTLS",
     "🇺🇸 圣何塞 · 07 · AnyTLS",
+    "🇯🇵 东京 · 14 · AnyTLS",
+    "🇯🇵 东京 · 10 · AnyTLS",
+    "🇯🇵 东京 · 19 · AnyTLS",
+    "🇺🇸 洛杉矶 · 08 · AnyTLS",
+    "🇯🇵 东京 · 15 · TCP",
+    "🇯🇵 东京 · 13 · TCP",
+    "🇯🇵 东京 · 16 · TCP",
+    "🇯🇵 东京 · 11 · TCP",
+    "🇩🇪 德国 · 01 · TCP",
     "🇺🇸 圣何塞 · 07 · TCP",
-    "🇺🇸 圣何塞 · 07 · 备用",
-    "⚡ 优选 🇯🇵 · 06",
-    "⚡ 优选 🇯🇵 · 07",
-    "⚡ 优选 🇯🇵 · 08",
-    "⚡ 优选 🇯🇵 · 09",
-    "⚡ 优选 🇯🇵 · 10",
+    "🇯🇵 东京 · 14 · TCP",
+    "🇹🇼 台湾 · 01 · TCP",
+    "🇯🇵 东京 · 10 · TCP",
+    "🇯🇵 东京 · 19 · TCP",
+    "🇺🇸 洛杉矶 · 08 · TCP",
   ];
+  // <<AI_NET_GUARD_POOL_END>>
   const okSet = new Set(GEMINI_OK);
   const okNodes = GEMINI_OK.filter((n) => usableProxies.some((p) => p.name === n));
   const badNodes = usableProxies.map((p) => p.name).filter((n) => !okSet.has(n));
   const poolNodes = okNodes.length > 0 ? okNodes : tieredNodes;
+
+  // 全量应急（人工直选）：包含除公告行外的全部节点，紧急情况下随时人工接管
+  const emergencySeen = new Set();
+  const emergencyNodes = [];
+  for (const name of [...tieredNodes, ...usableProxies.map((p) => p.name)]) {
+    if (!emergencySeen.has(name)) {
+      emergencySeen.add(name);
+      emergencyNodes.push(name);
+    }
+  }
+  if (emergencyNodes.length === 0) emergencyNodes.push("DIRECT");
 
   const aiFallbackGroup = {
     name: "🤖 AI-稳定池",
@@ -173,6 +198,12 @@ function main(config, profileName) {
     proxies: poolNodes,
   };
 
+  const emergencyGroup = {
+    name: "🛟 全量应急（人工直选）",
+    type: "select",
+    proxies: emergencyNodes,
+  };
+
   const blockedGroup = {
     name: "🚫 不可用",
     type: "select",
@@ -181,7 +212,7 @@ function main(config, profileName) {
 
   // 3. 统一接管原有顶层分组，并修复自带 http:// 测速告警
   const managedParents = new Set(["天机 TIANJI", "🤖 AI", "✨ Gemini", "🎬 影音"]);
-  const customNames = new Set([mainSelectGroup.name, aiFallbackGroup.name, blockedGroup.name]);
+  const customNames = new Set([mainSelectGroup.name, aiFallbackGroup.name, emergencyGroup.name, blockedGroup.name]);
   const existingGroups = Array.isArray(config["proxy-groups"]) ? config["proxy-groups"] : [];
   const filteredGroups = existingGroups
     .filter((g) => g && g.name && !customNames.has(g.name))
@@ -191,15 +222,15 @@ function main(config, profileName) {
         next.url = "https://www.gstatic.com/generate_204";
       }
       if (managedParents.has(next.name) && Array.isArray(next.proxies)) {
-        const rest = next.proxies.filter((item) => item !== "🎯 出海总控");
-        next.proxies = ["🎯 出海总控", ...rest];
+        const rest = next.proxies.filter((item) => item !== "🎯 出海总控" && item !== "🛟 全量应急（人工直选）");
+        next.proxies = ["🎯 出海总控", "🛟 全量应急（人工直选）", ...rest];
       }
       return next;
     });
 
-  config["proxy-groups"] = [mainSelectGroup, aiFallbackGroup, ...filteredGroups, blockedGroup];
+  config["proxy-groups"] = [mainSelectGroup, aiFallbackGroup, emergencyGroup, ...filteredGroups, blockedGroup];
 
-  // 4. 置顶强分流规则：国内服务/常用站点/AI/汽水音乐强制 DIRECT；海外 AI 与开发服务统一走 🎯 出海总控
+  // 4. 置顶强分流规则：三端统一（Mac / Windows / iPhone）
   const directRules = [
     "DOMAIN-SUFFIX,deepseek.com,DIRECT",
     "DOMAIN-SUFFIX,deepseek.ai,DIRECT",
@@ -265,18 +296,31 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,myapp.com,DIRECT",
     "DOMAIN-SUFFIX,qq.com,DIRECT",
     "DOMAIN-SUFFIX,weixin.qq.com,DIRECT",
+    "DOMAIN-SUFFIX,wechat.com,DIRECT",
     "DOMAIN-SUFFIX,edu.cn,DIRECT",
+    "DOMAIN,sub1.tianjiyun.org,DIRECT",
+    "DOMAIN,bslvn.divinations.top,DIRECT",
     "GEOIP,LAN,DIRECT,no-resolve",
+    // <<AI_NET_GUARD_CUSTOM_DIRECT_START>>
+    // <<AI_NET_GUARD_CUSTOM_DIRECT_END>>
   ];
 
   const proxyRules = [
+    // 阻断 QUIC UDP 443（三端统一，防止 Google / Gemini / YouTube 断流或地区泄露）
+    "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT",
     "DOMAIN-SUFFIX,antigravity.google,🎯 出海总控",
     "DOMAIN-SUFFIX,generativelanguage.googleapis.com,🎯 出海总控",
     "DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,🎯 出海总控",
+    "DOMAIN-SUFFIX,aicode.googleapis.com,🎯 出海总控",
     "DOMAIN-SUFFIX,googleapis.com,🎯 出海总控",
     "DOMAIN-SUFFIX,google.com,🎯 出海总控",
+    "DOMAIN-SUFFIX,google.com.hk,🎯 出海总控",
     "DOMAIN-SUFFIX,gstatic.com,🎯 出海总控",
     "DOMAIN-SUFFIX,gemini.google.com,🎯 出海总控",
+    "DOMAIN-SUFFIX,gemini.app.google,🎯 出海总控",
+    "DOMAIN-SUFFIX,gemini.gstatic.com,🎯 出海总控",
+    "DOMAIN-SUFFIX,clients6.google.com,🎯 出海总控",
+    "DOMAIN-SUFFIX,notebooklm.google.com,🎯 出海总控",
     "DOMAIN-SUFFIX,aistudio.google.com,🎯 出海总控",
     "DOMAIN-SUFFIX,openai.com,🎯 出海总控",
     "DOMAIN-SUFFIX,chatgpt.com,🎯 出海总控",
@@ -294,9 +338,13 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,googlevideo.com,🎯 出海总控",
     "DOMAIN-SUFFIX,x.com,🎯 出海总控",
     "DOMAIN-SUFFIX,twitter.com,🎯 出海总控",
+    "DOMAIN-SUFFIX,telegram.org,🎯 出海总控",
+    "DOMAIN-SUFFIX,t.me,🎯 出海总控",
     "DOMAIN-SUFFIX,cloudflare.com,🎯 出海总控",
     "DOMAIN-SUFFIX,npmjs.org,🎯 出海总控",
     "DOMAIN-SUFFIX,pypi.org,🎯 出海总控",
+    // <<AI_NET_GUARD_CUSTOM_PROXY_START>>
+    // <<AI_NET_GUARD_CUSTOM_PROXY_END>>
   ];
 
   const cnTailRules = ["GEOSITE,cn,DIRECT", "DOMAIN-SUFFIX,cn,DIRECT"];

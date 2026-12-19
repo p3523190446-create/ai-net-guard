@@ -45,6 +45,26 @@ def get_speedtest_history_path() -> Path:
     return get_state_dir() / "speedtests.json"
 
 
+def _default_allowed_nodes_file() -> str:
+    project_candidate = (
+        Path(__file__).resolve().parents[2]
+        / "audits"
+        / "2026-12-19-tianji-500g-unified"
+        / "good_names.json"
+    )
+    if project_candidate.exists():
+        return str(project_candidate)
+    return str(
+        Path.home()
+        / "Workspace"
+        / "apps"
+        / "ai-net-guard"
+        / "audits"
+        / "2026-12-19-tianji-500g-unified"
+        / "good_names.json"
+    )
+
+
 @dataclass
 class AppConfig:
     proxy_url: str = "auto"
@@ -52,6 +72,7 @@ class AppConfig:
     mihomo_secret: str = ""
     mihomo_group: str = "🤖 AI-稳定池"
     auto_heal: bool = True
+    manual_lock: bool = False
     check_interval_sec: int = 30
     fail_threshold: int = 5
     heal_cooldown_sec: int = 1800
@@ -59,6 +80,9 @@ class AppConfig:
     max_heals_per_day: int = 5
     dashboard_port: int = 18888
     custom_sites: list[dict[str, str]] = field(default_factory=list)
+    custom_direct_domains: list[str] = field(default_factory=list)
+    custom_proxy_domains: list[str] = field(default_factory=list)
+    clash_verge_dir: str = ""
     ag_watchdog_enabled: bool = True
     ag_eof_threshold: int = 4
     ag_eof_window_sec: int = 420
@@ -67,15 +91,7 @@ class AppConfig:
     ag_log_path: str = str(Path.home() / "Library" / "Logs" / "Antigravity" / "language_server.log")
     ag_cn_threshold: int = 2
     ag_cn_heal_enabled: bool = True
-    allowed_nodes_file: str = str(
-        Path.home()
-        / "Workspace"
-        / "apps"
-        / "ai-net-guard"
-        / "audits"
-        / "2026-12-01-gemini-cn-node-audit"
-        / "good_names.json"
-    )
+    allowed_nodes_file: str = field(default_factory=_default_allowed_nodes_file)
     strict_whitelist: bool = True
 
 
@@ -93,6 +109,47 @@ def load_allowed_nodes(path_str: str) -> list[str]:
     if not isinstance(raw, list):
         return []
     return [item for item in raw if isinstance(item, str) and item.strip()]
+
+
+def save_allowed_nodes(path_str: str, nodes: list[str]) -> Path:
+    """Atomically save a deduplicated list of node names as JSON array."""
+    if not path_str or not isinstance(path_str, str) or not path_str.strip():
+        path_str = _default_allowed_nodes_file()
+    path = Path(path_str).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for item in nodes:
+        if not isinstance(item, str):
+            continue
+        name = item.strip()
+        if name and name not in seen:
+            seen.add(name)
+            cleaned.append(name)
+    payload = json.dumps(cleaned, ensure_ascii=False, indent=2) + "\n"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    return path
 
 
 def load_config() -> AppConfig:

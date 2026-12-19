@@ -168,6 +168,73 @@ class NetworkMonitor:
         self._add_event("info", f"已清空运行时 CN 地理封锁排除缓存（共 {count} 个节点）")
         return count
 
+    def clear_quarantine(self, include_cn: bool = False) -> dict[str, Any]:
+        fam_count = len(self._stream_bad_families)
+        self._stream_bad_families.clear()
+        cn_count = 0
+        if include_cn:
+            cn_count = len(self.cn_blocked_nodes)
+            self.cn_blocked_nodes.clear()
+            self._save_cn_blocked_nodes()
+        msg = f"已清空流式故障隔离家族（{fam_count} 个）"
+        if include_cn:
+            msg += f"及 CN 封锁缓存（{cn_count} 个）"
+        self._add_event("info", msg)
+        return {
+            "ok": True,
+            "cleared_families": fam_count,
+            "cleared_cn": cn_count,
+            "quarantined_families": [],
+            "cn_blocked_nodes": sorted(self.cn_blocked_nodes),
+            "message": msg,
+        }
+
+    def reset_anti_ban(self, now_epoch: float | None = None) -> dict[str, Any]:
+        """Clear today's and last-hour auto-heal records to unlock rate-limiting."""
+        now = time.time() if now_epoch is None else float(now_epoch)
+        today_str = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+        kept = [
+            r
+            for r in self.auto_heal_records
+            if r.get("date") != today_str and not (0 <= (now - float(r.get("epoch", 0))) < 3600)
+        ]
+        removed = len(self.auto_heal_records) - len(kept)
+        self.auto_heal_records = kept
+        self.consecutive_failures = 0
+        path = get_heal_history_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as fh:
+                tmp_path = Path(fh.name)
+                if kept:
+                    fh.write("\n".join(json.dumps(r, ensure_ascii=False) for r in kept) + "\n")
+                else:
+                    fh.write("")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, path)
+        except OSError:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        self._add_event("ok", f"已解锁防封控锁：清零今日/近1小时自动切换计数（移除 {removed} 条记录）")
+        return {
+            "ok": True,
+            "removed": removed,
+            "anti_ban": self.get_anti_ban_status(now_epoch=now),
+            "message": f"已解锁防封控锁（清理 {removed} 条记录），自动自愈额度已恢复",
+        }
+
     def _active_quarantined_families(self, now_mono: float | None = None) -> set[str]:
         now = time.monotonic() if now_mono is None else float(now_mono)
         expired = [fam for fam, exp in self._stream_bad_families.items() if exp <= now]
@@ -294,11 +361,15 @@ class NetworkMonitor:
             "mihomo_secret",
             "mihomo_group",
             "auto_heal",
+            "manual_lock",
             "check_interval_sec",
             "fail_threshold",
             "heal_cooldown_sec",
             "max_heals_per_hour",
             "max_heals_per_day",
+            "custom_direct_domains",
+            "custom_proxy_domains",
+            "clash_verge_dir",
             "ag_watchdog_enabled",
             "ag_eof_threshold",
             "ag_eof_window_sec",
@@ -434,9 +505,17 @@ class NetworkMonitor:
             should_heal = (
                 trigger_auto_heal
                 and self.config.auto_heal
+                and not self.config.manual_lock
                 and is_critical_issue
                 and self.consecutive_failures >= max(1, int(self.config.fail_threshold))
             )
+            if (
+                trigger_auto_heal
+                and self.config.manual_lock
+                and is_critical_issue
+                and self.consecutive_failures == max(1, int(self.config.fail_threshold))
+            ):
+                self._add_event("info", "🔒 当前处于人工接管锁定模式，巡检发现故障但暂停自动切节点")
 
             healed_by_probe = False
             if should_heal:
@@ -487,7 +566,7 @@ class NetworkMonitor:
                     "info",
                     f"Antigravity 检测到 CN 地理限制信号（{ag_poll['recent_cn_count']}/{self.ag_watchdog.cn_threshold} 次），持续观察暂不切节点",
                 )
-            if trigger_auto_heal and self.config.auto_heal and ag_poll["should_heal"]:
+            if trigger_auto_heal and self.config.auto_heal and not self.config.manual_lock and ag_poll["should_heal"]:
                 if ag_poll.get("heal_trigger") == "geo_cn" and self.latest_mihomo.current_node:
                     bad_node = self.latest_mihomo.current_node
                     if bad_node not in self.cn_blocked_nodes:
@@ -531,6 +610,17 @@ class NetworkMonitor:
         enforce_rate_limit: bool = False,
     ) -> dict[str, Any]:
         """Switch to the fastest clean node for Antigravity without interrupting normal work."""
+        if enforce_rate_limit and self.config.manual_lock:
+            msg = "🔒 当前处于人工接管锁定模式，已拦截 Antigravity 自动切节点"
+            self._add_event("info", msg)
+            self.ag_watchdog.mark_healed(ok=False, message=msg)
+            return {
+                "ok": False,
+                "message": msg,
+                "selected_node": None,
+                "reason": reason,
+                "blocked_by_manual_lock": True,
+            }
         if enforce_rate_limit:
             anti_ban = self.get_anti_ban_status()
             if not anti_ban["allowed"]:
@@ -623,15 +713,74 @@ class NetworkMonitor:
     async def switch_node(self, group: str, node: str) -> dict[str, Any]:
         async with self._lock:
             client = self._mihomo_client()
-            ok, msg = await client.switch_node(group, node)
+            ok, msg = await client.switch_node(group, node, close_connections=True, sync_parents=True)
             self._add_event("ok" if ok else "warn", msg)
             if ok:
+                self.ag_watchdog.suppress_after_flush(grace_sec=20.0)
+                self.consecutive_failures = 0
                 self.latest_report = await run_full_diagnostics(
                     self.config.proxy_url, custom_sites=self.config.custom_sites
                 )
                 self._record_ip_snapshot(self.latest_report)
                 self.latest_mihomo = await client.get_status(preferred_group=group)
             return {"ok": ok, "message": msg}
+
+    async def switch_any_node(self, node: str, group: str | None = None) -> dict[str, Any]:
+        """Switch manually to any node in the subscription (bypasses whitelist)."""
+        async with self._lock:
+            client = self._mihomo_client()
+            proxies_map = await client.fetch_proxies_map()
+            if not proxies_map:
+                err = "未检测到 Clash/Mihomo 控制端口"
+                self._add_event("warn", f"人工直切节点失败：{err}")
+                return {"ok": False, "message": err, "group": "", "node": node}
+
+            target_group = ""
+            if group and isinstance(proxies_map.get(group), dict):
+                members = proxies_map[group].get("all") or []
+                if node in members:
+                    target_group = group
+
+            if not target_group:
+                preferred_order = [
+                    "🎯 出海总控",
+                    "🛟 全量应急（人工直选）",
+                    "📍 指定节点",
+                    "🤖 AI-稳定池",
+                ]
+                for g in preferred_order:
+                    meta = proxies_map.get(g)
+                    if isinstance(meta, dict) and meta.get("type") == "Selector" and node in (meta.get("all") or []):
+                        target_group = g
+                        break
+
+            if not target_group:
+                for g, meta in proxies_map.items():
+                    if (
+                        g != "GLOBAL"
+                        and isinstance(meta, dict)
+                        and meta.get("type") == "Selector"
+                        and node in (meta.get("all") or [])
+                    ):
+                        target_group = g
+                        break
+
+            if not target_group:
+                err = f"未找到包含节点 [{node}] 的可选策略组"
+                self._add_event("warn", f"人工直切失败：{err}")
+                return {"ok": False, "message": err, "group": "", "node": node}
+
+            ok, msg = await client.switch_node(target_group, node, close_connections=True, sync_parents=True)
+            self._add_event("ok" if ok else "warn", f"人工直选切线：{msg}")
+            if ok:
+                self.ag_watchdog.suppress_after_flush(grace_sec=20.0)
+                self.consecutive_failures = 0
+                self.latest_report = await run_full_diagnostics(
+                    self.config.proxy_url, custom_sites=self.config.custom_sites
+                )
+                self._record_ip_snapshot(self.latest_report)
+                self.latest_mihomo = await client.get_status(preferred_group=self.config.mihomo_group)
+            return {"ok": ok, "message": msg, "group": target_group, "node": node}
 
     async def test_group_delays(self, group: str | None = None) -> dict[str, Any]:
         client = self._mihomo_client()
@@ -868,5 +1017,7 @@ class NetworkMonitor:
             "cn_blocked_nodes": sorted(self.cn_blocked_nodes),
             "quarantined_families": sorted(self._active_quarantined_families()),
             "whitelist_count": len(allowed_nodes) if allowed_nodes is not None else 0,
+            "allowed_nodes": load_allowed_nodes(self.config.allowed_nodes_file),
+            "manual_lock": bool(self.config.manual_lock),
             "speedtest": self.speedtest.status_dict(),
         }

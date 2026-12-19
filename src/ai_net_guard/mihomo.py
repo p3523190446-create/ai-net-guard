@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -90,10 +91,16 @@ def is_anytls_node(name: str, proxies_map: dict[str, Any] | None = None) -> bool
 
 def node_exit_family(name: str) -> str:
     """Normalize sibling protocol/role variants of the same exit into one family key."""
-    cleaned = FAMILY_STRIP_RE.sub(" ", name or "")
+    raw = (name or "").strip()
+    if "优选" in raw and not re.search(r"东京|大阪|新加坡|狮城|台湾|台北|洛杉矶|圣何塞|硅谷|西雅图|纽约|首尔|伦敦|法兰克福|巴黎", raw):
+        collapsed = re.sub(r"[\s·|_-]*0*\d{1,2}\s*$", "", raw)
+        collapsed = re.sub(r"\s+", " ", collapsed).strip()
+        if collapsed:
+            return collapsed
+    cleaned = FAMILY_STRIP_RE.sub(" ", raw)
     cleaned = cleaned.replace("·", " ").replace("|", " ")
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return cleaned or (name or "").strip()
+    return cleaned or raw
 
 
 def _hotspot_sort_key(name: str, proxies_map: dict[str, Any] | None = None) -> tuple[int, int, int, int, str]:
@@ -410,6 +417,88 @@ class MihomoClient:
             )
         return items
 
+    async def get_all_leaf_proxies(self) -> list[dict[str, Any]]:
+        """Return all leaf proxy nodes across the subscription with live metadata."""
+        proxies = await self.fetch_proxies_map()
+        items: list[dict[str, Any]] = []
+        for name, meta in proxies.items():
+            if not isinstance(meta, dict):
+                continue
+            if not is_leaf_proxy(name, proxies):
+                continue
+            if INFO_NODE_RE.search(name):
+                continue
+            history = meta.get("history") or []
+            delay: int | None = None
+            if isinstance(history, list) and history:
+                last_delay = history[-1].get("delay") if isinstance(history[-1], dict) else None
+                if isinstance(last_delay, (int, float)) and last_delay > 0:
+                    delay = int(last_delay)
+            flag, tag = classify_node(name)
+            items.append(
+                {
+                    "name": name,
+                    "type": str(meta.get("type") or ""),
+                    "alive": bool(meta.get("alive", False)),
+                    "delay": delay,
+                    "flag": flag,
+                    "tag": tag,
+                    "family": node_exit_family(name),
+                }
+            )
+        items.sort(key=lambda x: _hotspot_sort_key(x["name"], proxies_map=proxies))
+        return items
+
+    async def reload_config(
+        self,
+        config_path: str | None = None,
+        payload: str | None = None,
+    ) -> tuple[bool, str]:
+        """Hot-reload Mihomo runtime YAML via payload (preferred for SAFE_PATHS) or path fallback."""
+        resolved = await self.resolve_api_url()
+        if not resolved:
+            return False, "Mihomo 控制接口未连接"
+        try:
+            async with httpx.AsyncClient(trust_env=False, timeout=10.0) as client:
+                if payload and payload.strip():
+                    resp = await client.put(
+                        f"{resolved}/configs",
+                        params={"force": "true"},
+                        json={"payload": payload},
+                        headers=self._headers(),
+                    )
+                    if resp.status_code in (200, 204):
+                        return True, "已通过 payload 热重载配置"
+                    return False, f"热重载失败 HTTP {resp.status_code}: {resp.text}"
+
+                if not config_path:
+                    return False, "缺少 config_path 或 payload"
+
+                resp = await client.put(
+                    f"{resolved}/configs",
+                    params={"force": "true"},
+                    json={"path": config_path},
+                    headers=self._headers(),
+                )
+                if resp.status_code in (200, 204):
+                    return True, f"已热重载配置：{config_path}"
+                if resp.status_code == 400 and "SAFE_PATHS" in resp.text:
+                    p = Path(config_path)
+                    if p.is_file():
+                        file_payload = p.read_text(encoding="utf-8")
+                        resp2 = await client.put(
+                            f"{resolved}/configs",
+                            params={"force": "true"},
+                            json={"payload": file_payload},
+                            headers=self._headers(),
+                        )
+                        if resp2.status_code in (200, 204):
+                            return True, f"已通过 payload 回退热重载：{config_path}"
+                        return False, f"payload 回退热重载失败 HTTP {resp2.status_code}: {resp2.text}"
+                return False, f"热重载失败 HTTP {resp.status_code}: {resp.text}"
+        except (httpx.HTTPError, OSError) as exc:
+            return False, f"热重载请求异常: {exc}"
+
     async def close_all_connections(self) -> bool:
         """Close all active Mihomo connections (best-effort) so stale sockets are dropped."""
         resolved = await self.resolve_api_url()
@@ -429,6 +518,7 @@ class MihomoClient:
         group_name: str,
         node_name: str,
         close_connections: bool = False,
+        sync_parents: bool = False,
     ) -> tuple[bool, str]:
         resolved = await self.resolve_api_url()
         if not resolved:
@@ -442,6 +532,16 @@ class MihomoClient:
                     headers=self._headers(),
                 )
                 if resp.status_code in (200, 204):
+                    if sync_parents:
+                        proxies_map = await self.fetch_proxies_map()
+                        for parent in ("天机 TIANJI", "🤖 AI", "✨ Gemini", "🎬 影音"):
+                            p_meta = proxies_map.get(parent)
+                            if (
+                                isinstance(p_meta, dict)
+                                and group_name in (p_meta.get("all") or [])
+                                and not _chain_contains(proxies_map, parent, group_name)
+                            ):
+                                await self.switch_node(parent, group_name)
                     if close_connections:
                         await self.close_all_connections()
                     return True, f"已将 [{group_name}] 切换至节点: {node_name}"

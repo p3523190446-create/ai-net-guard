@@ -115,3 +115,14 @@ curl -s http://127.0.0.1:18888/api/status | jq .report.overall_status
 - 订阅链接不变（仍为同一份天机 TIANJI 订阅 URL，复用 Clash Verge 原 profile `AiNeticf4goQnYSr55hIk`），续购后套餐切换为 **500GB**、**2027-01-17 到期**，共 **73 个节点**（VLESS 39 / Hysteria2 21 / AnyTLS 12 / reject 1）。
 - 原套餐中的「家宽」节点已在机场侧下线（返回 503），新套餐不再包含家宽节点；其余非家宽节点名称与凭据保持一致，当前出口节点（如 `🇺🇸 圣何塞 · 07 · AnyTLS`）无缝续用。
 - 已清理 `Script.js`（及本仓库 `clash-ai-override.js`）中的 `GEMINI_OK` 白名单，移除全部失效家宽节点，保留新套餐内实际存在的非家宽可用节点。
+
+## 2026-12-19 AI NetGuard v3.0 升级与三端规则统一
+
+- **根治 6 小时断连根因**：将 2026-12-17 实测通过的 21 个无家宽、无失效优选节点（10 AnyTLS + 11 VLESS TCP，覆盖 SG/JP/US/DE/TW）统一写入 `audits/2026-12-19-tianji-500g-unified/good_names.json`、`clash-ai-override.js` 与 Clash Verge `profiles/Script.js`；彻底剔除 `⚡ 优选 🇯🇵 · 01..10` 与所有 `备用` 死节点；同时修复 `node_exit_family()` 将 `优选` 编号折合为同一家族，避免在同类死节点间打转耗尽防封控额度。
+- **人机共治控制中心（`127.0.0.1:18888`）**：
+  - 新增人工接管锁定（`manual_lock`）、一键解锁防封控计数（`POST /api/anti-ban/reset`）、清空隔离/CN缓存（`POST /api/quarantine/clear`）、全量订阅节点应急直切（`POST /api/mihomo/switch-any`）及 `🛟 全量应急（人工直选）` 策略组；
+  - 新增订阅 URL/YAML 导入与一键刷新、白名单 JSON/audit/文本导入、自定义直连/代理域名编辑、`Script.js` 在线编辑与自动备份一键回滚、纯 Python `clash-verge.yaml` 编译器与 Mihomo 热重载；
+  - 新增三端统一导出（`/api/export/clash-script`、`clash-mi`、`shadowrocket`、`whitelist`），含真实订阅链接的产物仅保存在本机 `~/.local/state/ai-net-guard/exports/`，绝不提交公开仓库。
+- **三端统一规则**：Mac、Windows 与 iPhone 统一置顶 `AND,((NETWORK,UDP),(DST-PORT,443)),REJECT`（阻断 QUIC 防 Google/Gemini/YouTube 断流或地区泄露）及全套国内外 AI/开发域名规则。
+  - Windows 一键同步：`git pull && powershell -ExecutionPolicy Bypass -File .\scripts\sync-windows.ps1`
+  - iPhone 端：`NetGuardMobile` 已对齐统一节点顺位与规则生成器；即用导出文件可直接在 Mac `http://127.0.0.1:18888` 下载。
