@@ -68,6 +68,8 @@ CANCEL_CMDS = frozenset({"取消", "/cancel", "停止任务", "终止任务"})
 TASK_STATUS_CMDS = frozenset({"任务状态", "/task", "进度"})
 HELP_CMDS = frozenset({"帮助", "help", "/help", "菜单", "指令"})
 EXEC_PREFIX_RE = re.compile(r"^(?:执行|run|exec)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
+FRESH_EXEC_PREFIX_RE = re.compile(r"^(?:新执行|fresh-exec)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
+CLI_FRESH_PREFIX_RE = re.compile(r"^(?:cli|新分析|新对话分析|命令行)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
 DEEP_PREFIX_RE = re.compile(r"^(?:深度|deep)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
 READ_PREFIX_RE = re.compile(r"^(?:查|问|分析)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
 SEND_FILE_CMD_RE = re.compile(r"^(?:发文件|发送文件|sendfile)\s+(.+)$", re.IGNORECASE)
@@ -176,8 +178,9 @@ def _help_text(machine_name: str, agent_enabled: bool, allow_exec: bool) -> str:
                 "Antigravity 无头 Agent（直接发自然语言）：",
                 "• 查资料/分析日志：例如「查一下最近改过的文件」或「分析 Antigravity 日志报错」",
                 "• 深度: <问题>：切换强模型做深入分析（默认只读）",
+                "• cli: / 新分析: <问题>：新开独立 CLI 对话调用诊断命令深入分析（不污染日常会话、禁删改）",
                 (
-                    "• 执行: <任务>：授权执行文件修改/命令（需已绑定白名单）"
+                    "• 执行: / 新执行: <任务>：授权调用 CLI/修改文件（需已绑定白名单）"
                     if allow_exec
                     else "• 执行模式当前已关闭（仅只读查询与分析）"
                 ),
@@ -451,11 +454,28 @@ async def handle_feishu_command(
             "files_to_send": [],
         }
 
+    fresh_exec_match = FRESH_EXEC_PREFIX_RE.match(raw_clean)
     exec_match = EXEC_PREFIX_RE.match(raw_clean)
+    cli_fresh_match = CLI_FRESH_PREFIX_RE.match(raw_clean)
     deep_match = DEEP_PREFIX_RE.match(raw_clean)
     read_match = READ_PREFIX_RE.match(raw_clean)
+    fresh_session = False
 
-    if exec_match:
+    if fresh_exec_match:
+        if not cfg.allow_exec_mode:
+            return {
+                "ok": False,
+                "authorized": True,
+                "route": "builtin",
+                "reply": f"[{machine}] 当前已关闭「新执行:」写操作模式，请先在 18888/#guard 勾选允许。",
+                "files_to_send": [],
+            }
+        mode = "exec"
+        mode_label = "新对话执行模式"
+        model = cfg.agent_model or "gemini-4-hydrogen-medium"
+        agent_prompt = fresh_exec_match.group(1).strip()
+        fresh_session = True
+    elif exec_match:
         if not cfg.allow_exec_mode:
             return {
                 "ok": False,
@@ -465,22 +485,31 @@ async def handle_feishu_command(
                 "files_to_send": [],
             }
         mode = "exec"
+        mode_label = "执行模式"
         model = cfg.agent_model or "gemini-4-hydrogen-medium"
         agent_prompt = exec_match.group(1).strip()
+    elif cli_fresh_match:
+        mode = "cli_fresh"
+        mode_label = "CLI 新对话分析"
+        model = cfg.agent_deep_model or "gemini-4-carbon-medium"
+        agent_prompt = cli_fresh_match.group(1).strip()
+        fresh_session = True
     elif deep_match:
         mode = "readonly"
+        mode_label = "只读查找/分析"
         model = cfg.agent_deep_model or "gemini-4-carbon-medium"
         agent_prompt = deep_match.group(1).strip()
     elif read_match:
         mode = "readonly"
+        mode_label = "只读查找/分析"
         model = cfg.agent_model or "gemini-4-hydrogen-medium"
         agent_prompt = read_match.group(1).strip()
     else:
         mode = "readonly"
+        mode_label = "只读查找/分析"
         model = cfg.agent_model or "gemini-4-hydrogen-medium"
         agent_prompt = raw_clean
 
-    mode_label = "执行模式" if mode == "exec" else "只读查找/分析"
     agent_spec = {
         "prompt": agent_prompt,
         "mode": mode,
@@ -489,6 +518,7 @@ async def handle_feishu_command(
         "timeout_sec": max(30, min(600, int(cfg.agent_timeout_sec or 180))),
         "machine_name": machine,
         "agy_bin": cfg.agy_bin,
+        "fresh_session": fresh_session,
     }
 
     if execute_agent_inline:
@@ -741,7 +771,8 @@ class FeishuBotService:
         }
 
         async def _runner() -> None:
-            conv_id = self._chat_conversations.get(conv_key, "")
+            is_fresh = bool(agent_spec.get("fresh_session"))
+            conv_id = "" if is_fresh else self._chat_conversations.get(conv_key, "")
             try:
                 res: AgyRunResult = await run_agy_task(
                     prompt=str(agent_spec["prompt"]),
@@ -753,7 +784,7 @@ class FeishuBotService:
                     agy_bin=str(agent_spec.get("agy_bin") or ""),
                     process_holder=self._active_proc_holder,
                 )
-                if res.ok and res.conversation_id and conv_key:
+                if not is_fresh and res.ok and res.conversation_id and conv_key:
                     self._chat_conversations[conv_key] = res.conversation_id
                 self.last_agent_result = {
                     "at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -766,7 +797,8 @@ class FeishuBotService:
                 if res.status == "cancelled":
                     header = f"⏹️ [{machine}] Antigravity 任务已取消"
                 else:
-                    header = f"【{machine} · {agent_spec['mode_label']} · {res.duration_sec:.1f}s】"
+                    cid_tag = f" · 会话 {res.conversation_id[:8]}" if (is_fresh and res.conversation_id) else ""
+                    header = f"【{machine} · {agent_spec['mode_label']} · {res.duration_sec:.1f}s{cid_tag}】"
                 await asyncio.to_thread(self._send_text_message, target_id, f"{header}\n{res.reply}")
                 for fp in res.files_to_send:
                     await asyncio.to_thread(self._send_file_message, target_id, fp)

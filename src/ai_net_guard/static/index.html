@@ -785,7 +785,7 @@
             <span class="badge info" id="feishu-badge">待配置</span>
           </h2>
           <p class="muted" style="font-size:12.5px;margin-top:0;">
-            采用国内飞书 WebSocket 长连接，无需公网 IP。快捷指令（<code>状态 / 外出开启 / 外出关闭 / 熄屏 / 切节点 / 发文件 路径</code>）0 Token 秒回；直接发自然语言会调用本机无头 Antigravity (<code>agy</code> CLI) 查资料、分析日志，加 <code>深度:</code> 切强模型，加 <code>执行:</code> 授权运行任务（需绑定白名单）。
+            采用国内飞书 WebSocket 长连接，无需公网 IP。快捷指令（<code>状态 / 外出开启 / 外出关闭 / 熄屏 / 切节点 / 发文件 路径</code>）0 Token 秒回；直接发自然语言走只读查找，加 <code>深度:</code> 切强模型，加 <code>cli:</code> / <code>新分析:</code> 新开独立对话调用本机 CLI 诊断（禁删改），加 <code>执行:</code> / <code>新执行:</code> 授权运行任务（需绑定白名单）。
           </p>
           <div class="form-grid" style="margin-top:10px;">
             <div class="field">
@@ -844,6 +844,7 @@
             <button class="btn sm" onclick="testFeishuCmd('切节点')">切节点</button>
             <button class="btn sm" onclick="testFeishuCmd('帮助')">帮助</button>
             <button class="btn sm" onclick="testFeishuCmd('列出 ~/Workspace 顶层目录有哪些文件夹，简短回答')">查目录(Agent)</button>
+            <button class="btn sm" onclick="testFeishuCmd('cli: 运行 uname -s 和 agy --version，只回复一行结果')">CLI新分析</button>
           </div>
           <div style="display:flex;gap:8px;">
             <input id="fs-test-input" type="text" value="状态" placeholder="输入飞书指令..." style="flex:1;background:#0a1222;border:1px solid var(--border);color:var(--text);border-radius:9px;padding:8px 11px;font-size:13px;">

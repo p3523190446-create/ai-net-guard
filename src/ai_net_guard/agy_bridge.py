@@ -252,13 +252,21 @@ def _build_wrapped_prompt(prompt: str, mode: str, machine_name: str) -> str:
     label = machine_name or default_machine_name()
     if mode == "exec":
         policy = (
-            "权限：当前已通过机主白名单授权执行模式，可按用户要求修改文件或运行命令，"
-            "完成后简明说明做了什么及验证结果。"
+            "权限：当前已通过机主白名单授权执行模式，可调用本机 CLI（如 `agy`、运维脚本、系统工具等）、"
+            "修改文件或运行命令，完成后简明说明做了什么及验证结果。"
+        )
+    elif mode == "cli_fresh":
+        policy = (
+            "权限：已通过机主白名单授权：当前在全新独立 CLI 对话中运行，可调用本机只读/诊断类命令行工具"
+            "（查看系统与应用日志、进程端口、本地服务状态、网络诊断、查询 `agy` 会话等）进行深入分析；"
+            "严禁修改、删除或覆盖用户代码/文件，严禁执行破坏性命令。"
         )
     else:
         policy = (
             "权限：当前为只读查找与分析模式，仅可查看文件、搜索目录、分析日志与检查状态，"
             "严禁创建、修改、移动或删除任何文件。"
+            "若机主需求超出只读范围（如须调用受限 CLI 做深度诊断，或须执行写操作/建提醒），"
+            "先回答能查到的部分，末尾简洁提示：可用 `cli: 问题` 调用本机 CLI 开新对话分析，或用 `执行: 任务` 授权执行。"
         )
     return (
         f"你正在本机「{label}」上通过手机飞书协助机主。\n"
@@ -328,7 +336,10 @@ async def run_agy_task(
         )
 
     cwd, add_dirs = collect_search_dirs(extra_dirs=extra_dirs)
-    clean_mode = "exec" if mode == "exec" else "readonly"
+    if mode in ("exec", "cli_fresh"):
+        clean_mode = mode
+    else:
+        clean_mode = "readonly"
     clean_timeout = max(30, min(600, int(timeout_sec or 180)))
     wrapped = _build_wrapped_prompt(prompt=prompt, mode=clean_mode, machine_name=machine_name)
 
@@ -342,7 +353,7 @@ async def run_agy_task(
         "--print-timeout",
         f"{clean_timeout}s",
     ]
-    if clean_mode == "exec":
+    if clean_mode in ("exec", "cli_fresh"):
         cmd.extend(["--mode", "auto"])
     else:
         cmd.append("--sandbox")
@@ -350,7 +361,7 @@ async def run_agy_task(
     for d in add_dirs:
         cmd.extend(["--add-dir", str(d)])
 
-    if conversation_id:
+    if conversation_id and clean_mode != "cli_fresh":
         cmd.extend(["-r", conversation_id])
 
     cmd.extend(["-p", wrapped])

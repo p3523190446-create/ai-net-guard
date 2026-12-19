@@ -10,6 +10,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from ai_net_guard.agy_bridge import (
+    _build_wrapped_prompt,
     extract_send_files,
     format_mobile_reply,
     parse_agy_json_output,
@@ -246,6 +247,62 @@ def test_feishu_routing_permissions_dedup_and_api(tmp_path: Path, monkeypatch) -
     assert exec_denied["ok"] is False
     assert exec_denied["route"] == "builtin"
 
+    fresh_exec_denied = asyncio.run(
+        handle_feishu_command(
+            text="新执行: 跑检查",
+            sender_open_id="ou_owner",
+            monitor=monitor,
+            allowed_open_ids=["ou_owner"],
+            enforce_whitelist=True,
+        )
+    )
+    assert fresh_exec_denied["ok"] is False
+    assert fresh_exec_denied["route"] == "builtin"
+
+    # cli: / 新分析: routes to cli_fresh with fresh_session=True and deep model
+    cli_blocked = asyncio.run(
+        handle_feishu_command(
+            text="cli: 检查日志",
+            sender_open_id="ou_stranger",
+            monitor=monitor,
+            allowed_open_ids=[],
+            enforce_whitelist=True,
+        )
+    )
+    assert cli_blocked["authorized"] is False
+
+    cli_res = asyncio.run(
+        handle_feishu_command(
+            text="cli: 检查日志",
+            sender_open_id="ou_owner",
+            monitor=monitor,
+            allowed_open_ids=["ou_owner"],
+            enforce_whitelist=True,
+        )
+    )
+    assert cli_res["ok"] is True
+    assert cli_res["route"] == "agent"
+    assert cli_res["agent_spec"]["mode"] == "cli_fresh"
+    assert cli_res["agent_spec"]["fresh_session"] is True
+    assert cli_res["agent_spec"]["model"] == FeishuConfig().agent_deep_model
+
+    fresh_analysis_res = asyncio.run(
+        handle_feishu_command(
+            text="新分析: 排查服务端口",
+            sender_open_id="ou_owner",
+            monitor=monitor,
+            allowed_open_ids=["ou_owner"],
+            enforce_whitelist=True,
+        )
+    )
+    assert fresh_analysis_res["route"] == "agent"
+    assert fresh_analysis_res["agent_spec"]["mode"] == "cli_fresh"
+    assert fresh_analysis_res["agent_spec"]["fresh_session"] is True
+
+    cli_prompt = _build_wrapped_prompt("排查日志", "cli_fresh", "Mac")
+    assert "全新独立 CLI 对话" in cli_prompt
+    assert "严禁修改、删除或覆盖" in cli_prompt
+
     monitor.feishu.config.allow_exec_mode = True
     exec_ok = asyncio.run(
         handle_feishu_command(
@@ -259,6 +316,21 @@ def test_feishu_routing_permissions_dedup_and_api(tmp_path: Path, monkeypatch) -
     assert exec_ok["ok"] is True
     assert exec_ok["route"] == "agent"
     assert exec_ok["agent_spec"]["mode"] == "exec"
+    assert exec_ok["agent_spec"]["fresh_session"] is False
+
+    fresh_exec_ok = asyncio.run(
+        handle_feishu_command(
+            text="新执行: 跑检查",
+            sender_open_id="ou_owner",
+            monitor=monitor,
+            allowed_open_ids=["ou_owner"],
+            enforce_whitelist=True,
+        )
+    )
+    assert fresh_exec_ok["ok"] is True
+    assert fresh_exec_ok["route"] == "agent"
+    assert fresh_exec_ok["agent_spec"]["mode"] == "exec"
+    assert fresh_exec_ok["agent_spec"]["fresh_session"] is True
 
     # Message ID deduplication
     assert monitor.feishu._is_duplicate_message("om_1") is False
