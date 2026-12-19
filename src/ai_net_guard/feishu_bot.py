@@ -16,12 +16,17 @@ from pathlib import Path
 from typing import Any
 
 from .agy_bridge import (
+    DEFAULT_FEISHU_CHUNK_CHARS,
+    DEFAULT_FEISHU_MAX_CHUNKS,
     AgyRunResult,
     default_machine_name,
     resolve_agy_bin,
     run_agy_task,
+    split_feishu_chunks,
+    terminate_process_group_sync,
     validate_outbound_file,
 )
+from .agy_quota import fetch_agy_quota, format_quota_for_feishu
 from .config import get_config_dir
 
 try:
@@ -62,17 +67,23 @@ except ImportError:  # pragma: no cover
     LARK_SDK_AVAILABLE = False
 
 MENTION_PLACEHOLDER_RE = re.compile(r"@_user_\d+\s*")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
+_COLON = r"[:：﹕︰]"
+
 QUICK_STATUS_CMDS = frozenset({"状态", "查状态", "查日志", "网络状态", "巡检", "诊断", "status"})
+QUOTA_CMDS = frozenset({"额度", "查额度", "quota", "usage", "/quota", "/usage"})
+QUOTA_REFRESH_CMDS = frozenset({"刷新额度", "额度刷新", "额度 刷新", "查额度 刷新", "quota refresh", "usage refresh"})
 NEW_CHAT_CMDS = frozenset({"新对话", "/new", "重置对话", "清空对话"})
 CANCEL_CMDS = frozenset({"取消", "/cancel", "停止任务", "终止任务"})
 TASK_STATUS_CMDS = frozenset({"任务状态", "/task", "进度"})
 HELP_CMDS = frozenset({"帮助", "help", "/help", "菜单", "指令"})
-EXEC_PREFIX_RE = re.compile(r"^(?:执行|run|exec)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
-FRESH_EXEC_PREFIX_RE = re.compile(r"^(?:新执行|fresh-exec)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
-CLI_FRESH_PREFIX_RE = re.compile(r"^(?:cli|新分析|新对话分析|命令行)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
-DEEP_PREFIX_RE = re.compile(r"^(?:深度|deep)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
-READ_PREFIX_RE = re.compile(r"^(?:查|问|分析)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
-SEND_FILE_CMD_RE = re.compile(r"^(?:发文件|发送文件|sendfile)\s+(.+)$", re.IGNORECASE)
+BARE_SEND_FILE_CMDS = frozenset({"发文件", "发送文件", "sendfile"})
+EXEC_PREFIX_RE = re.compile(rf"^(执行|run|exec)\s*{_COLON}\s*(.*)$", re.IGNORECASE | re.DOTALL)
+FRESH_EXEC_PREFIX_RE = re.compile(rf"^(新执行|fresh-exec)\s*{_COLON}\s*(.*)$", re.IGNORECASE | re.DOTALL)
+CLI_FRESH_PREFIX_RE = re.compile(rf"^(cli|新分析|新对话分析|命令行)\s*{_COLON}\s*(.*)$", re.IGNORECASE | re.DOTALL)
+DEEP_PREFIX_RE = re.compile(rf"^(深度|deep)\s*{_COLON}\s*(.*)$", re.IGNORECASE | re.DOTALL)
+READ_PREFIX_RE = re.compile(rf"^(查|问|分析)\s*{_COLON}\s*(.*)$", re.IGNORECASE | re.DOTALL)
+SEND_FILE_CMD_RE = re.compile(rf"^(?:发文件|发送文件|sendfile)(?:\s*{_COLON}\s*|\s+)(.*)$", re.IGNORECASE | re.DOTALL)
 
 MODEL_ALIASES: dict[str, str] = {
     "neon": "gemini-4-neon-medium",
@@ -109,11 +120,11 @@ MODEL_ALIASES: dict[str, str] = {
 }
 MODEL_ID_RE = re.compile(r"^(?:gemini|claude)-[a-z0-9-]+$", re.IGNORECASE)
 MODEL_VIEW_CMDS = frozenset({"模型", "/model", "当前模型", "models"})
-MODEL_SET_DEEP_RE = re.compile(r"^(?:深度模型|模型\s+深度|cli模型)\s+(.+)$", re.IGNORECASE)
-MODEL_SET_DEFAULT_RE = re.compile(r"^(?:模型|切模型|切换模型|/model)\s+(.+)$", re.IGNORECASE)
+MODEL_SET_DEEP_RE = re.compile(rf"^(?:深度模型|模型\s+深度|cli模型)(?:\s*{_COLON}\s*|\s+)(.+)$", re.IGNORECASE)
+MODEL_SET_DEFAULT_RE = re.compile(rf"^(?:模型|切模型|切换模型|/model)(?:\s*{_COLON}\s*|\s+)(.+)$", re.IGNORECASE)
 _SORTED_ALIASES = "|".join(re.escape(k) for k in sorted(MODEL_ALIASES, key=len, reverse=True))
 MODEL_ONCE_PREFIX_RE = re.compile(
-    rf"^({_SORTED_ALIASES})(?:\s+(cli|新分析|执行|新执行))?\s*[:：]\s*(.+)$",
+    rf"^({_SORTED_ALIASES})(?:\s+(cli|run|exec|fresh-exec|deep)|\s*(新分析|执行|新执行|深度))?\s*{_COLON}\s*(.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -228,8 +239,12 @@ def _mask_id(val: str) -> str:
 
 
 def _clean_incoming_text(text: str) -> str:
-    """Remove Feishu group-chat mention placeholders (`@_user_1`) and normalize whitespace."""
-    return MENTION_PLACEHOLDER_RE.sub("", text or "").strip()
+    """Remove Feishu mention placeholders, invisible chars, and normalize full-width spaces."""
+    cleaned = _ZERO_WIDTH_RE.sub("", text or "")
+    cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = cleaned.replace("\u3000", " ").replace("\u00a0", " ")
+    cleaned = MENTION_PLACEHOLDER_RE.sub("", cleaned)
+    return cleaned.strip()
 
 
 def _effective_machine_name(cfg: FeishuConfig | None) -> str:
@@ -243,6 +258,7 @@ def _help_text(machine_name: str, agent_enabled: bool, allow_exec: bool) -> str:
         f"【{machine_name} 反重力远控指令清单】",
         "快捷指令（0 Token 秒回）：",
         "• 状态 / 查日志：检查五步网络、出口节点、电源电量与日志计数",
+        "• 额度 / 查额度 / quota / usage：查询 Antigravity 模型剩余额度与重置时间",
         "• 外出开启 / 外出关闭 / 熄屏：控制安全熄屏防休眠模式（macOS）",
         "• 清连接：清理 Clash 残留半开连接（不换节点）",
         "• 切节点：测速并切换到最优 AI 节点",
@@ -421,6 +437,41 @@ async def handle_feishu_command(
             "files_to_send": [],
         }
 
+    if cmd in QUOTA_CMDS or cmd in QUOTA_REFRESH_CMDS:
+        if enforce_whitelist and not wl:
+            return {
+                "ok": False,
+                "authorized": False,
+                "route": "builtin",
+                "reply": (
+                    f"为保护账号与额度信息安全，请先在 18888/#guard 绑定你的 Open ID"
+                    f"（{sender_open_id or '未识别'}）后再查询额度。"
+                ),
+                "files_to_send": [],
+            }
+        force_refresh = cmd in QUOTA_REFRESH_CMDS
+        if hasattr(monitor, "get_antigravity_quota"):
+            quota = await asyncio.to_thread(monitor.get_antigravity_quota, force_refresh)
+        else:
+            quota = await asyncio.to_thread(fetch_agy_quota, cfg.agy_bin)
+        return {
+            "ok": bool(quota.get("ok")),
+            "authorized": True,
+            "route": "builtin",
+            "quota": quota,
+            "reply": format_quota_for_feishu(quota, machine_name=machine),
+            "files_to_send": [],
+        }
+
+    if cmd in BARE_SEND_FILE_CMDS:
+        return {
+            "ok": False,
+            "authorized": True,
+            "route": "builtin",
+            "reply": f"[{machine}] 请在「发文件」后面提供要发送的本机文件路径，例如：发文件 ~/Desktop/report.pdf",
+            "files_to_send": [],
+        }
+
     send_file_match = SEND_FILE_CMD_RE.match(raw_clean)
     if send_file_match:
         target_str = send_file_match.group(1).strip()
@@ -433,6 +484,14 @@ async def handle_feishu_command(
                     f"为保护电脑文件安全，请先在 18888/#guard 绑定你的 Open ID"
                     f"（{sender_open_id or '未识别'}）后再使用「发文件」。"
                 ),
+                "files_to_send": [],
+            }
+        if not target_str:
+            return {
+                "ok": False,
+                "authorized": True,
+                "route": "builtin",
+                "reply": f"[{machine}] 请在「发文件」后面提供要发送的本机文件路径。",
                 "files_to_send": [],
             }
         valid_path, err = validate_outbound_file(target_str)
@@ -595,14 +654,23 @@ async def handle_feishu_command(
 
     if model_once_match:
         alias_tok = model_once_match.group(1).strip()
-        sub_mode = (model_once_match.group(2) or "").strip().lower()
-        agent_prompt = model_once_match.group(3).strip()
+        sub_mode = (model_once_match.group(2) or model_once_match.group(3) or "").strip().lower()
+        agent_prompt = model_once_match.group(4).strip()
+        if not agent_prompt:
+            prefix_label = f"{alias_tok} {sub_mode}".strip()
+            return {
+                "ok": False,
+                "authorized": True,
+                "route": "builtin",
+                "reply": f"[{machine}] 请在「{prefix_label}:」后面补充具体指令内容。",
+                "files_to_send": [],
+            }
         model = resolve_model_alias(alias_tok) or (cfg.agent_model or "gemini-4-hydrogen-medium")
         if sub_mode in ("cli", "新分析"):
             mode = "cli_fresh"
             mode_label = "CLI 新对话分析"
             fresh_session = True
-        elif sub_mode in ("执行", "新执行"):
+        elif sub_mode in ("执行", "新执行", "run", "exec", "fresh-exec"):
             if not cfg.allow_exec_mode:
                 return {
                     "ok": False,
@@ -612,12 +680,22 @@ async def handle_feishu_command(
                     "files_to_send": [],
                 }
             mode = "exec"
-            fresh_session = sub_mode == "新执行"
+            fresh_session = sub_mode in ("新执行", "fresh-exec")
             mode_label = "新对话执行模式" if fresh_session else "执行模式"
         else:
             mode = "readonly"
             mode_label = "只读查找/分析"
     elif fresh_exec_match:
+        prefix_kw = fresh_exec_match.group(1).strip()
+        agent_prompt = fresh_exec_match.group(2).strip()
+        if not agent_prompt:
+            return {
+                "ok": False,
+                "authorized": True,
+                "route": "builtin",
+                "reply": f"[{machine}] 请在「{prefix_kw}:」后面补充具体指令内容。",
+                "files_to_send": [],
+            }
         if not cfg.allow_exec_mode:
             return {
                 "ok": False,
@@ -629,9 +707,18 @@ async def handle_feishu_command(
         mode = "exec"
         mode_label = "新对话执行模式"
         model = cfg.agent_model or "gemini-4-hydrogen-medium"
-        agent_prompt = fresh_exec_match.group(1).strip()
         fresh_session = True
     elif exec_match:
+        prefix_kw = exec_match.group(1).strip()
+        agent_prompt = exec_match.group(2).strip()
+        if not agent_prompt:
+            return {
+                "ok": False,
+                "authorized": True,
+                "route": "builtin",
+                "reply": f"[{machine}] 请在「{prefix_kw}:」后面补充具体指令内容。",
+                "files_to_send": [],
+            }
         if not cfg.allow_exec_mode:
             return {
                 "ok": False,
@@ -643,23 +730,49 @@ async def handle_feishu_command(
         mode = "exec"
         mode_label = "执行模式"
         model = cfg.agent_model or "gemini-4-hydrogen-medium"
-        agent_prompt = exec_match.group(1).strip()
     elif cli_fresh_match:
+        prefix_kw = cli_fresh_match.group(1).strip()
+        agent_prompt = cli_fresh_match.group(2).strip()
+        if not agent_prompt:
+            return {
+                "ok": False,
+                "authorized": True,
+                "route": "builtin",
+                "reply": f"[{machine}] 请在「{prefix_kw}:」后面补充具体指令内容。",
+                "files_to_send": [],
+            }
         mode = "cli_fresh"
         mode_label = "CLI 新对话分析"
         model = cfg.agent_deep_model or "gemini-4-carbon-medium"
-        agent_prompt = cli_fresh_match.group(1).strip()
         fresh_session = True
     elif deep_match:
+        prefix_kw = deep_match.group(1).strip()
+        agent_prompt = deep_match.group(2).strip()
+        if not agent_prompt:
+            return {
+                "ok": False,
+                "authorized": True,
+                "route": "builtin",
+                "reply": f"[{machine}] 请在「{prefix_kw}:」后面补充具体指令内容。",
+                "files_to_send": [],
+            }
         mode = "readonly"
         mode_label = "只读查找/分析"
         model = cfg.agent_deep_model or "gemini-4-carbon-medium"
-        agent_prompt = deep_match.group(1).strip()
     elif read_match:
+        prefix_kw = read_match.group(1).strip()
+        agent_prompt = read_match.group(2).strip()
+        if not agent_prompt:
+            return {
+                "ok": False,
+                "authorized": True,
+                "route": "builtin",
+                "reply": f"[{machine}] 请在「{prefix_kw}:」后面补充具体指令内容。",
+                "files_to_send": [],
+            }
         mode = "readonly"
         mode_label = "只读查找/分析"
         model = cfg.agent_model or "gemini-4-hydrogen-medium"
-        agent_prompt = read_match.group(1).strip()
     else:
         mode = "readonly"
         mode_label = "只读查找/分析"
@@ -722,62 +835,76 @@ class FeishuBotService:
         self.last_message_at: str = ""
         self.last_sender_open_id: str = ""
         self._last_alert_mono: dict[str, float] = {}
+        self._alert_lock = threading.Lock()
         self._seen_message_ids: dict[str, float] = {}
         self._dedup_lock = threading.Lock()
+        self._task_lock = threading.Lock()
         self._chat_conversations: dict[str, str] = {}
         self._active_task: asyncio.Task[None] | None = None
         self._active_meta: dict[str, Any] | None = None
-        self._active_proc_holder: dict[str, Any] = {"proc": None}
+        self._task_pending: bool = False
+        self._active_proc_holder: dict[str, Any] = {"proc": None, "pgid": None, "cancelled": False}
         self.last_agent_result: dict[str, Any] | None = None
 
     def effective_machine_name(self) -> str:
         return _effective_machine_name(self.config)
 
     def _is_duplicate_message(self, message_id: str) -> bool:
-        if not message_id:
+        mid = (message_id or "").strip()
+        if not mid:
             return False
         now = time.monotonic()
         with self._dedup_lock:
             expired = [k for k, ts in self._seen_message_ids.items() if now - ts > MSG_DEDUP_TTL_SEC]
             for k in expired:
                 self._seen_message_ids.pop(k, None)
-            if message_id in self._seen_message_ids:
+            if mid in self._seen_message_ids:
                 return True
-            if len(self._seen_message_ids) >= MSG_DEDUP_MAX_SIZE:
-                oldest = min(self._seen_message_ids, key=self._seen_message_ids.get)  # type: ignore[arg-type]
+            while len(self._seen_message_ids) >= MSG_DEDUP_MAX_SIZE:
+                oldest = min(self._seen_message_ids, key=lambda k: self._seen_message_ids[k])
                 self._seen_message_ids.pop(oldest, None)
-            self._seen_message_ids[message_id] = now
+            self._seen_message_ids[mid] = now
             return False
 
     def reset_conversation(self, conv_key: str) -> None:
         if conv_key:
-            self._chat_conversations.pop(conv_key, None)
+            with self._task_lock:
+                self._chat_conversations.pop(conv_key, None)
 
     def get_active_task_summary(self) -> dict[str, Any] | None:
-        if self._active_task is None or self._active_task.done() or not self._active_meta:
+        with self._task_lock:
+            is_running = self._task_pending or (self._active_task is not None and not self._active_task.done())
+            meta = dict(self._active_meta) if (is_running and self._active_meta) else None
+        if not meta:
             return None
-        elapsed = max(0.0, time.monotonic() - float(self._active_meta.get("started_mono", time.monotonic())))
+        elapsed = max(0.0, time.monotonic() - float(meta.get("started_mono", time.monotonic())))
         return {
-            "mode_label": self._active_meta.get("mode_label", ""),
-            "model": self._active_meta.get("model", ""),
-            "prompt_preview": self._active_meta.get("prompt_preview", ""),
+            "mode_label": meta.get("mode_label", ""),
+            "model": meta.get("model", ""),
+            "prompt_preview": meta.get("prompt_preview", ""),
             "elapsed_sec": round(elapsed, 1),
         }
 
     def cancel_active_task(self) -> tuple[bool, str]:
         machine = self.effective_machine_name()
-        if self._active_task is None or self._active_task.done():
-            return True, f"[{machine}] 当前没有正在运行的 Antigravity 任务。"
-        proc = self._active_proc_holder.get("proc")
-        if proc is not None and getattr(proc, "returncode", None) is None:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-        if self._main_loop is not None and self._main_loop.is_running():
-            self._main_loop.call_soon_threadsafe(self._active_task.cancel)
-        else:
-            self._active_task.cancel()
+        with self._task_lock:
+            is_running = self._task_pending or (self._active_task is not None and not self._active_task.done())
+            if not is_running:
+                return True, f"[{machine}] 当前没有正在运行的 Antigravity 任务。"
+            self._active_proc_holder["cancelled"] = True
+            task = self._active_task
+            proc = self._active_proc_holder.get("proc")
+            loop = self._main_loop
+
+        if task is not None and not task.done():
+            if loop is not None and loop.is_running():
+                loop.call_soon_threadsafe(task.cancel)
+            else:
+                task.cancel()
+                if proc is not None and getattr(proc, "returncode", None) is None:
+                    terminate_process_group_sync(proc)
+        elif proc is not None and getattr(proc, "returncode", None) is None:
+            terminate_process_group_sync(proc)
         return True, f"[{machine}] 已发送取消指令，正在终止当前 Antigravity 任务。"
 
     def status_dict(self) -> dict[str, Any]:
@@ -889,6 +1016,7 @@ class FeishuBotService:
     def stop(self) -> None:
         self.running = False
         self.connected = False
+        self.cancel_active_task()
         if self._loop is not None and self._loop.is_running():
             self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread = None
@@ -907,28 +1035,36 @@ class FeishuBotService:
         machine = str(agent_spec.get("machine_name") or self.effective_machine_name())
         if self._main_loop is None:
             return False, f"[{machine}] 后台事件循环未就绪。"
-        active = self.get_active_task_summary()
-        if active is not None:
-            return (
-                False,
-                (
-                    f"[{machine}] 上一个任务还在运行中（已耗时 {active['elapsed_sec']:.0f}s），"
-                    "可发「任务状态」查看或发「取消」中止。"
-                ),
-            )
+
+        with self._task_lock:
+            is_running = self._task_pending or (self._active_task is not None and not self._active_task.done())
+            if is_running:
+                started = float((self._active_meta or {}).get("started_mono", time.monotonic()))
+                elapsed_sec = max(0.0, time.monotonic() - started)
+                return (
+                    False,
+                    (
+                        f"[{machine}] 上一个任务还在运行中（已耗时 {elapsed_sec:.0f}s），"
+                        "可发「任务状态」查看或发「取消」中止。"
+                    ),
+                )
+            self._task_pending = True
+            self._active_meta = {
+                "mode_label": agent_spec.get("mode_label", ""),
+                "model": agent_spec.get("model", ""),
+                "prompt_preview": str(agent_spec.get("prompt") or "")[:60],
+                "started_mono": time.monotonic(),
+            }
+            holder: dict[str, Any] = {"proc": None, "pgid": None, "cancelled": False}
+            self._active_proc_holder = holder
 
         conv_key = chat_id or open_id
         target_id = chat_id or open_id
-        self._active_meta = {
-            "mode_label": agent_spec.get("mode_label", ""),
-            "model": agent_spec.get("model", ""),
-            "prompt_preview": str(agent_spec.get("prompt") or "")[:60],
-            "started_mono": time.monotonic(),
-        }
 
         async def _runner() -> None:
             is_fresh = bool(agent_spec.get("fresh_session"))
-            conv_id = "" if is_fresh else self._chat_conversations.get(conv_key, "")
+            with self._task_lock:
+                conv_id = "" if is_fresh else self._chat_conversations.get(conv_key, "")
             try:
                 res: AgyRunResult = await run_agy_task(
                     prompt=str(agent_spec["prompt"]),
@@ -938,10 +1074,11 @@ class FeishuBotService:
                     conversation_id=conv_id,
                     machine_name=machine,
                     agy_bin=str(agent_spec.get("agy_bin") or ""),
-                    process_holder=self._active_proc_holder,
+                    process_holder=holder,
                 )
                 if not is_fresh and res.ok and res.conversation_id and conv_key:
-                    self._chat_conversations[conv_key] = res.conversation_id
+                    with self._task_lock:
+                        self._chat_conversations[conv_key] = res.conversation_id
                 self.last_agent_result = {
                     "at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     "ok": res.ok,
@@ -951,11 +1088,12 @@ class FeishuBotService:
                     "model": agent_spec["model"],
                 }
                 if res.status == "cancelled":
-                    header = f"⏹️ [{machine}] Antigravity 任务已取消"
+                    text_out = f"⏹️ [{machine}] Antigravity 任务已取消（耗时 {res.duration_sec:.1f}s）。"
                 else:
                     cid_tag = f" · 会话 {res.conversation_id[:8]}" if (is_fresh and res.conversation_id) else ""
                     header = f"【{machine} · {agent_spec['mode_label']} · {res.duration_sec:.1f}s{cid_tag}】"
-                await asyncio.to_thread(self._send_text_message, target_id, f"{header}\n{res.reply}")
+                    text_out = f"{header}\n{res.reply}"
+                await asyncio.to_thread(self._send_text_message, target_id, text_out)
                 for fp in res.files_to_send:
                     await asyncio.to_thread(self._send_file_message, target_id, fp)
             except (
@@ -971,10 +1109,22 @@ class FeishuBotService:
                 self.last_error = f"后台 Agent 任务异常: {exc}"
                 await asyncio.to_thread(self._send_text_message, target_id, f"[{machine}] 后台任务异常：{exc}")
             finally:
-                self._active_meta = None
+                with self._task_lock:
+                    self._active_meta = None
+                    self._task_pending = False
+                    if self._active_proc_holder is holder:
+                        self._active_proc_holder = {"proc": None, "pgid": None, "cancelled": False}
 
         def _schedule() -> None:
-            self._active_task = self._main_loop.create_task(_runner())  # type: ignore[union-attr]
+            with self._task_lock:
+                if holder.get("cancelled"):
+                    self._task_pending = False
+                    self._active_meta = None
+                    if self._active_proc_holder is holder:
+                        self._active_proc_holder = {"proc": None, "pgid": None, "cancelled": False}
+                    return
+                self._active_task = self._main_loop.create_task(_runner())  # type: ignore[union-attr]
+                self._task_pending = False
 
         self._main_loop.call_soon_threadsafe(_schedule)
         return True, ""
@@ -990,6 +1140,8 @@ class FeishuBotService:
         self._loop = loop
 
         def _on_message(data: Any) -> None:
+            message_id = ""
+            target_id = ""
             try:
                 event = getattr(data, "event", None)
                 msg = getattr(event, "message", None)
@@ -998,18 +1150,28 @@ class FeishuBotService:
                 open_id = str(getattr(sender_id_obj, "open_id", "") or "")
                 chat_id = str(getattr(msg, "chat_id", "") or "")
                 message_id = str(getattr(msg, "message_id", "") or "")
+                target_id = chat_id or open_id
                 if self._is_duplicate_message(message_id):
+                    return
+
+                self.last_sender_open_id = open_id
+                self.last_message_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+                msg_type = str(getattr(msg, "message_type", "text") or "text").lower()
+                if msg_type != "text":
+                    hint = f"[{self.effective_machine_name()}] 暂仅支持文本指令，发送「帮助」查看可用命令。"
+                    if message_id:
+                        self._reply_message(message_id, hint, fallback_target_id=target_id)
+                    elif target_id:
+                        self._send_text_message(target_id, hint)
                     return
 
                 raw_content = str(getattr(msg, "content", "") or "{}")
                 try:
                     parsed = json.loads(raw_content)
-                    text = str(parsed.get("text") or "").strip()
+                    text = str(parsed.get("text") or "").strip() if isinstance(parsed, dict) else raw_content.strip()
                 except ValueError:
                     text = raw_content.strip()
-
-                self.last_sender_open_id = open_id
-                self.last_message_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
                 if self._main_loop is None:
                     return
@@ -1027,7 +1189,6 @@ class FeishuBotService:
                 )
                 result = fut.result(timeout=20.0)
                 reply_text = str(result.get("reply") or "处理完成")
-                target_id = chat_id or open_id
 
                 if result.get("route") == "agent" and result.get("agent_spec"):
                     started, busy_msg = self._dispatch_agent_task(
@@ -1037,29 +1198,46 @@ class FeishuBotService:
                     )
                     ack_text = reply_text if started else busy_msg
                     if message_id:
-                        self._reply_message(message_id, ack_text)
+                        self._reply_message(message_id, ack_text, fallback_target_id=target_id)
                     elif target_id:
                         self._send_text_message(target_id, ack_text)
                     return
 
                 if message_id:
-                    self._reply_message(message_id, reply_text)
+                    self._reply_message(message_id, reply_text, fallback_target_id=target_id)
                 elif target_id:
                     self._send_text_message(target_id, reply_text)
 
                 for file_str in result.get("files_to_send") or []:
                     if target_id:
                         self._send_file_message(target_id, Path(file_str))
+            except TimeoutError:
+                self.last_error = "消息处理超时（超过 20 秒）"
+                err_reply = f"[{self.effective_machine_name()}] 指令处理超时，请稍后重试。"
+                try:
+                    if message_id:
+                        self._reply_message(message_id, err_reply, fallback_target_id=target_id)
+                    elif target_id:
+                        self._send_text_message(target_id, err_reply)
+                except (OSError, RuntimeError, ValueError, *LARK_SDK_EXCEPTIONS):
+                    pass
             except (
                 OSError,
                 RuntimeError,
                 ValueError,
-                TimeoutError,
                 TypeError,
                 AttributeError,
                 *LARK_SDK_EXCEPTIONS,
             ) as exc:
                 self.last_error = f"消息处理异常: {exc}"
+                err_reply = f"[{self.effective_machine_name()}] 指令处理失败：{exc}"
+                try:
+                    if message_id:
+                        self._reply_message(message_id, err_reply, fallback_target_id=target_id)
+                    elif target_id:
+                        self._send_text_message(target_id, err_reply)
+                except (OSError, RuntimeError, ValueError, *LARK_SDK_EXCEPTIONS):
+                    pass
 
         handler = lark.EventDispatcherHandler.builder("", "").register_p2_im_message_receive_v1(_on_message).build()
         client = lark.ws.Client(
@@ -1089,28 +1267,25 @@ class FeishuBotService:
             .build()
         )
 
-    def _reply_message(self, message_id: str, text: str) -> bool:  # pragma: no cover
-        client = self._build_api_client()
-        if client is None:
-            return False
+    def _reply_single_text(self, client: Any, message_id: str, chunk: str) -> bool:
         req = (
             ReplyMessageRequest.builder()
             .message_id(message_id)
             .request_body(
                 ReplyMessageRequestBody.builder()
                 .msg_type("text")
-                .content(json.dumps({"text": text}, ensure_ascii=False))
+                .content(json.dumps({"text": chunk}, ensure_ascii=False))
                 .build()
             )
             .build()
         )
         resp = client.im.v1.message.reply(req)
-        return bool(resp.success())
-
-    def _send_text_message(self, target_id: str, text: str) -> bool:  # pragma: no cover
-        client = self._build_api_client()
-        if client is None or not target_id:
+        if not resp.success():
+            self.last_error = f"回复消息失败: {getattr(resp, 'code', '')} {getattr(resp, 'msg', '')}".strip()
             return False
+        return True
+
+    def _send_single_text(self, client: Any, target_id: str, chunk: str) -> bool:
         receive_type = "chat_id" if target_id.startswith("oc_") else "open_id"
         req = (
             CreateMessageRequest.builder()
@@ -1119,16 +1294,55 @@ class FeishuBotService:
                 CreateMessageRequestBody.builder()
                 .receive_id(target_id)
                 .msg_type("text")
-                .content(json.dumps({"text": text}, ensure_ascii=False))
+                .content(json.dumps({"text": chunk}, ensure_ascii=False))
                 .build()
             )
             .build()
         )
         resp = client.im.v1.message.create(req)
         if not resp.success():
-            self.last_error = f"发送消息失败: {getattr(resp, 'code', '')} {getattr(resp, 'msg', '')}"
+            self.last_error = f"发送消息失败: {getattr(resp, 'code', '')} {getattr(resp, 'msg', '')}".strip()
             return False
         return True
+
+    def _reply_message(
+        self,
+        message_id: str,
+        text: str,
+        fallback_target_id: str = "",
+    ) -> bool:
+        client = self._build_api_client()
+        if client is None or not message_id:
+            return False
+        chunks = split_feishu_chunks(
+            text,
+            max_chars=DEFAULT_FEISHU_CHUNK_CHARS,
+            max_chunks=DEFAULT_FEISHU_MAX_CHUNKS,
+        )
+        all_ok = True
+        for idx, chunk in enumerate(chunks):
+            if idx == 0 or not fallback_target_id:
+                ok = self._reply_single_text(client, message_id, chunk)
+            else:
+                ok = self._send_single_text(client, fallback_target_id, chunk)
+            if not ok:
+                all_ok = False
+        return all_ok
+
+    def _send_text_message(self, target_id: str, text: str) -> bool:
+        client = self._build_api_client()
+        if client is None or not target_id:
+            return False
+        chunks = split_feishu_chunks(
+            text,
+            max_chars=DEFAULT_FEISHU_CHUNK_CHARS,
+            max_chunks=DEFAULT_FEISHU_MAX_CHUNKS,
+        )
+        all_ok = True
+        for chunk in chunks:
+            if not self._send_single_text(client, target_id, chunk):
+                all_ok = False
+        return all_ok
 
     def _send_file_message(self, target_id: str, file_path: Path) -> bool:  # pragma: no cover
         client = self._build_api_client()
@@ -1198,9 +1412,10 @@ class FeishuBotService:
         if not target:
             return False
         now = time.monotonic()
-        if now - self._last_alert_mono.get(key, 0.0) < cooldown_sec:
-            return False
-        self._last_alert_mono[key] = now
+        with self._alert_lock:
+            if now - self._last_alert_mono.get(key, 0.0) < cooldown_sec:
+                return False
+            self._last_alert_mono[key] = now
 
         try:
             return self._send_text_message(target, text)
