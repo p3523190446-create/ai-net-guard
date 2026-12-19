@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import datetime
+import os
 import re
+import sys
 import time
 from collections import deque
 from pathlib import Path
@@ -14,9 +16,14 @@ STREAM_ERROR_DETAIL_RE = re.compile(
     r"unexpected\s+EOF"
     r"|tls:\s*bad\s+record\s+MAC"
     r"|bad\s+record\s+MAC"
-    r"|streamGenerateContent[^\"]*\":\s*(?:EOF|read:|write:)"
+    r"|stream\s+reading\s+error:.*?(?:EOF|wsarecv:|wsasend:|forcibly\s+closed|TLS|reset|pipe|timeout|deadline)"
+    r"|streamGenerateContent[^\"]*\":\s*(?:EOF|read:|write:|net/http:\s*TLS\s+handshake\s+timeout)"
     r"|broken\s+pipe"
     r"|connection\s+reset\s+by\s+peer"
+    r"|forcibly\s+closed\s+by\s+the\s+remote\s+host"
+    r"|wsarecv:"
+    r"|wsasend:"
+    r"|TLS\s+handshake\s+timeout"
     r"|context\s+deadline\s+exceeded"
     r"|i/o\s+timeout"
     r"|http2:\s*client\s+connection"
@@ -28,11 +35,11 @@ RETRY_EOF_RE = re.compile(
     re.IGNORECASE,
 )
 TERMINAL_EOF_RE = re.compile(
-    r"errorreport\.go:\d+\]\s*agent\s+executor\s+error:.*?(?:stream\s+reading\s+error|unexpected\s+EOF|bad\s+record\s+MAC|broken\s+pipe|connection\s+reset\s+by\s+peer)",
+    r"errorreport\.go:\d+\]\s*agent\s+executor\s+error:.*?(?:stream\s+reading\s+error|unexpected\s+EOF|bad\s+record\s+MAC|broken\s+pipe|connection\s+reset\s+by\s+peer|wsarecv:|wsasend:|forcibly\s+closed\s+by\s+the\s+remote\s+host|TLS\s+handshake\s+timeout)",
     re.IGNORECASE,
 )
 OAUTH_EOF_RE = re.compile(
-    r"oauth2\.googleapis\.com/token[^\"]*\":\s*(?:EOF|connection\s+reset|timeout)",
+    r"oauth2\.googleapis\.com/token[^\"]*\":\s*(?:EOF|connection\s+reset|timeout|net/http:\s*TLS\s+handshake\s+timeout|wsarecv:|wsasend:)",
     re.IGNORECASE,
 )
 RESUMING_RE = re.compile(
@@ -53,15 +60,21 @@ def _classify_stream_error(detail: str) -> str:
         return "unexpected_eof"
     if "streamgeneratecontent" in low and ": eof" in low:
         return "post_eof"
-    if "connection reset" in low or "broken pipe" in low:
+    if "connection reset" in low or "broken pipe" in low or "forcibly closed" in low:
         return "connection_reset_or_pipe"
     if "timeout" in low or "deadline exceeded" in low:
         return "timeout"
+    if "wsarecv:" in low or "wsasend:" in low:
+        return "connection_reset_or_pipe"
     return "other"
 
 
 def default_antigravity_log_path() -> Path:
-    """Return the default Antigravity language server log path on macOS."""
+    """Return the default Antigravity language server log path for the current OS."""
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / "Antigravity" / "logs" / "language_server.log"
     return Path.home() / "Library" / "Logs" / "Antigravity" / "language_server.log"
 
 

@@ -41,6 +41,8 @@ from .speedtest import SpeedtestManager
 
 def send_macos_notification(title: str, body: str) -> None:
     """Best-effort macOS desktop notification without blocking."""
+    if sys.platform != "darwin":
+        return
     safe_title = title.replace('"', '\\"')
     safe_body = body.replace('"', '\\"')
     script = f'display notification "{safe_body}" with title "{safe_title}"'

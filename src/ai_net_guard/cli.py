@@ -6,10 +6,12 @@ import argparse
 import asyncio
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import time
+import webbrowser
 from pathlib import Path
 
 import httpx
@@ -118,6 +120,49 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _win32_process_cmdline(pid: int) -> str:
+    if sys.platform != "win32" or pid <= 0:
+        return ""
+    try:
+        proc = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return (proc.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _find_msedge_exe() -> str | None:
+    found = shutil.which("msedge") or shutil.which("msedge.exe")
+    if found:
+        return found
+    for candidate in (
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        / "Microsoft"
+        / "Edge"
+        / "Application"
+        / "msedge.exe",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        / "Microsoft"
+        / "Edge"
+        / "Application"
+        / "msedge.exe",
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 def cmd_start(args: argparse.Namespace) -> int:
     cfg = load_config()
     port = args.port or cfg.dashboard_port
@@ -125,26 +170,44 @@ def cmd_start(args: argparse.Namespace) -> int:
         print(f"✅ AI NetGuard 已在运行：http://127.0.0.1:{port}")
         return 0
 
-    plist = _plist_path()
-    if plist.exists() and not args.port:
-        uid = os.getuid()
-        subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist)], capture_output=True, check=False)
-        res = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist)], capture_output=True, text=True, check=False)
-        if res.returncode == 0:
-            for _ in range(15):
-                if _is_dashboard_alive(port):
-                    print(f"✅ AI NetGuard 已通过 LaunchAgent 启动：http://127.0.0.1:{port}")
-                    return 0
-                time.sleep(0.3)
+    if sys.platform == "darwin":
+        plist = _plist_path()
+        if plist.exists() and not args.port:
+            uid = os.getuid()
+            subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist)], capture_output=True, check=False)
+            res = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist)], capture_output=True, text=True, check=False)
+            if res.returncode == 0:
+                for _ in range(15):
+                    if _is_dashboard_alive(port):
+                        print(f"✅ AI NetGuard 已通过 LaunchAgent 启动：http://127.0.0.1:{port}")
+                        return 0
+                    time.sleep(0.3)
 
     log_path = _log_file()
     log_fh = log_path.open("a", encoding="utf-8")
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "ai_net_guard.cli", "serve", "--port", str(port)],
-        stdout=log_fh,
-        stderr=log_fh,
-        start_new_session=True,
-    )
+    if sys.platform == "win32":
+        py_exe = Path(sys.executable)
+        pyw_exe = py_exe.with_name("pythonw.exe")
+        launch_exe = str(pyw_exe if pyw_exe.is_file() else py_exe)
+        flags = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        proc = subprocess.Popen(
+            [launch_exe, "-m", "ai_net_guard.cli", "serve", "--port", str(port)],
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=log_fh,
+            creationflags=flags,
+        )
+    else:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "ai_net_guard.cli", "serve", "--port", str(port)],
+            stdout=log_fh,
+            stderr=log_fh,
+            start_new_session=True,
+        )
     _pid_file().write_text(str(proc.pid), encoding="utf-8")
     for _ in range(20):
         if _is_dashboard_alive(port):
@@ -156,16 +219,27 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
-    plist = _plist_path()
-    if plist.exists():
-        uid = os.getuid()
-        subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist)], capture_output=True, check=False)
+    if sys.platform == "darwin":
+        plist = _plist_path()
+        if plist.exists():
+            uid = os.getuid()
+            subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist)], capture_output=True, check=False)
 
     pid_path = _pid_file()
     if pid_path.exists():
         try:
             pid = int(pid_path.read_text(encoding="utf-8").strip())
-            os.kill(pid, signal.SIGTERM)
+            if sys.platform == "win32":
+                cmdline = _win32_process_cmdline(pid)
+                if "ai_net_guard" in cmdline.lower():
+                    subprocess.run(
+                        ["taskkill", "/PID", str(pid), "/T", "/F"],
+                        capture_output=True,
+                        check=False,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+            else:
+                os.kill(pid, signal.SIGTERM)
         except (OSError, ValueError):
             pid_path.unlink(missing_ok=True)
             print("🛑 AI NetGuard 已停止")
@@ -193,7 +267,19 @@ def cmd_open(args: argparse.Namespace) -> int:
         if rc != 0:
             return rc
     url = f"http://127.0.0.1:{port}"
-    subprocess.run(["open", url], check=False)
+    if sys.platform == "win32":
+        edge = _find_msedge_exe()
+        if edge:
+            subprocess.Popen(
+                [edge, f"--app={url}"],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        else:
+            os.startfile(url)  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.run(["open", url], check=False)
+    else:
+        webbrowser.open(url)
     print(f"🌐 已打开面板：{url}")
     return 0
 

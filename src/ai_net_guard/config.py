@@ -8,6 +8,8 @@ import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .antigravity_watchdog import default_antigravity_log_path
+
 
 def get_config_dir() -> Path:
     base = Path(os.environ.get("AI_NET_GUARD_CONFIG_DIR", Path.home() / ".config" / "ai-net-guard"))
@@ -89,7 +91,7 @@ class AppConfig:
     ag_eof_window_sec: int = 420
     ag_heal_cooldown_sec: int = 300
     ag_silent_heal: bool = True
-    ag_log_path: str = str(Path.home() / "Library" / "Logs" / "Antigravity" / "language_server.log")
+    ag_log_path: str = field(default_factory=lambda: str(default_antigravity_log_path()))
     ag_cn_threshold: int = 2
     ag_cn_heal_enabled: bool = True
     allowed_nodes_file: str = field(default_factory=_default_allowed_nodes_file)

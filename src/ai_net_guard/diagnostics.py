@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import locale
+import os
 import re
 import socket
 import subprocess
+import sys
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -384,20 +387,55 @@ def check_tcp_port(host: str, port: int, timeout: float = 1.5) -> bool:
         return False
 
 
-def _run_cmd(cmd: list[str]) -> str:
+def _subprocess_kwargs() -> dict[str, Any]:
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {}
+
+
+def _decode_subprocess_bytes(data: bytes) -> str:
+    if not data:
+        return ""
+    for enc in ("utf-8", "cp936", "gbk", locale.getpreferredencoding(False)):
+        if not enc:
+            continue
+        try:
+            return data.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def _run_cmd(cmd: list[str], timeout: float = 3.0) -> str:
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3, check=False)
-        return proc.stdout or ""
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            **_subprocess_kwargs(),
+        )
+        return _decode_subprocess_bytes(proc.stdout or b"")
     except (OSError, subprocess.SubprocessError):
         return ""
 
 
 def parse_ping_output(output: str) -> tuple[float | None, float | None, float | None, float | None, float | None]:
-    """Parse macOS `/sbin/ping` output into `(min_ms, avg_ms, max_ms, stddev_ms, loss_pct)`."""
+    """Parse macOS `/sbin/ping` or Windows `ping.exe` (EN/ZH) output into `(min_ms, avg_ms, max_ms, stddev_ms, loss_pct)`."""
     loss = None
     m_loss = re.search(r"([\d.]+)%\s*packet loss", output)
     if m_loss:
         loss = round(float(m_loss.group(1)), 1)
+    else:
+        m_win_loss = re.search(
+            r"(?:Lost\s*=\s*\d+\s*\(\s*(\d+(?:\.\d+)?)%\s*loss\)|丢失\s*=\s*\d+\s*\(\s*(\d+(?:\.\d+)?)%\s*丢失\))",
+            output,
+            re.IGNORECASE,
+        )
+        if m_win_loss:
+            raw_loss = m_win_loss.group(1) or m_win_loss.group(2)
+            loss = round(float(raw_loss), 1)
+
     m_rtt = re.search(r"min/avg/max/stddev\s*=\s*([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)", output)
     if m_rtt:
         return (
@@ -405,6 +443,40 @@ def parse_ping_output(output: str) -> tuple[float | None, float | None, float | 
             round(float(m_rtt.group(2)), 1),
             round(float(m_rtt.group(3)), 1),
             round(float(m_rtt.group(4)), 1),
+            loss,
+        )
+
+    def _parse_win_ms(raw: str) -> float:
+        cleaned = raw.strip()
+        if cleaned.startswith("<"):
+            val = float(cleaned[1:].strip())
+            return 0.5 if val <= 1.0 else round(val / 2.0, 1)
+        return round(float(cleaned), 1)
+
+    m_win_en = re.search(
+        r"Minimum\s*=\s*(<?\d+(?:\.\d+)?)\s*ms,\s*Maximum\s*=\s*(<?\d+(?:\.\d+)?)\s*ms,\s*Average\s*=\s*(<?\d+(?:\.\d+)?)\s*ms",
+        output,
+        re.IGNORECASE,
+    )
+    if m_win_en:
+        return (
+            _parse_win_ms(m_win_en.group(1)),
+            _parse_win_ms(m_win_en.group(3)),
+            _parse_win_ms(m_win_en.group(2)),
+            None,
+            loss,
+        )
+
+    m_win_zh = re.search(
+        r"最短\s*=\s*(<?\d+(?:\.\d+)?)\s*ms[，,]\s*最长\s*=\s*(<?\d+(?:\.\d+)?)\s*ms[，,]\s*平均\s*=\s*(<?\d+(?:\.\d+)?)\s*ms",
+        output,
+    )
+    if m_win_zh:
+        return (
+            _parse_win_ms(m_win_zh.group(1)),
+            _parse_win_ms(m_win_zh.group(3)),
+            _parse_win_ms(m_win_zh.group(2)),
+            None,
             loss,
         )
     return None, None, None, None, loss
@@ -420,19 +492,342 @@ def classify_network_label(interface: str, lan_ip: str, gateway_ip: str = "") ->
         return "Wi-Fi 局域网"
     if interface.startswith("en"):
         return "有线/USB 网络"
+    low = (interface or "").strip().lower()
+    if any(tok in low for tok in ("wlan", "wi-fi", "wifi", "无线")):
+        return "Wi-Fi 局域网"
+    if any(tok in low for tok in ("ethernet", "以太网")):
+        return "有线/USB 网络"
     return "已联网"
 
 
 def _run_ping_sync(cmd: list[str], timeout: float) -> tuple[float | None, float | None, float | None, float | None, float | None]:
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
-        return parse_ping_output(proc.stdout or "")
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            **_subprocess_kwargs(),
+        )
+        return parse_ping_output(_decode_subprocess_bytes(proc.stdout or b""))
     except (OSError, subprocess.SubprocessError):
         return None, None, None, None, 100.0
 
 
+def _is_virtual_or_special_ipv4(ip: str) -> bool:
+    if not ip:
+        return False
+    if ip.startswith(("198.18.", "198.19.", "127.", "169.254.")):
+        return True
+    parts = ip.split(".")
+    if len(parts) == 4 and parts[0] == "100" and parts[1].isdigit():
+        second = int(parts[1])
+        if 64 <= second <= 127:
+            return True
+    return False
+
+
+def parse_windows_route_default(route_output: str) -> tuple[str, str]:
+    """Extract `(gateway_ip, lan_ip)` with lowest metric from `route print 0.0.0.0`, preferring non-virtual routes."""
+    candidates: list[tuple[int, str, str]] = []
+    for line in route_output.splitlines():
+        m = re.match(
+            r"^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+)",
+            line,
+        )
+        if m:
+            candidates.append((int(m.group(3)), m.group(1), m.group(2)))
+    if not candidates:
+        return "", ""
+    non_virtual = [
+        c for c in candidates
+        if not _is_virtual_or_special_ipv4(c[1]) and not _is_virtual_or_special_ipv4(c[2])
+    ]
+    pool = non_virtual if non_virtual else candidates
+    pool.sort(key=lambda item: item[0])
+    return pool[0][1], pool[0][2]
+
+
+def parse_windows_ipconfig(
+    output: str,
+    target_lan_ip: str = "",
+    target_gateway: str = "",
+) -> tuple[str, str, str, list[str], bool]:
+    """Parse Windows `ipconfig` / `ipconfig /all` into `(interface, lan_ip, gateway_ip, dns_servers, fake_ip)`."""
+    adapters: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    in_dns_block = False
+    in_gw_block = False
+
+    header_re = re.compile(r"^([^\s].*?)\s*:\s*$")
+    adapter_name_re = re.compile(
+        r"^(?:.+?\badapter\s+|(?:无线局域网|以太网|未知|隧道)适配器\s+)(.+)$",
+        re.IGNORECASE,
+    )
+    ipv6_cont_re = re.compile(r"^\s*[0-9a-fA-F:]+(?:%\w+)?\s*$")
+
+    for raw_line in output.splitlines():
+        line = raw_line.rstrip()
+        if not line.strip():
+            in_dns_block = False
+            in_gw_block = False
+            continue
+
+        if not raw_line[0].isspace():
+            in_dns_block = False
+            in_gw_block = False
+            hm = header_re.match(line.strip())
+            if hm:
+                title = hm.group(1).strip()
+                am = adapter_name_re.match(title)
+                name = am.group(1).strip() if am else title
+                current = {"name": name, "ipv4": "", "gateway": "", "dns": []}
+                adapters.append(current)
+            continue
+
+        if current is None:
+            continue
+
+        if (in_dns_block or in_gw_block) and ipv6_cont_re.match(line):
+            continue
+
+        if ":" in line:
+            in_dns_block = False
+            in_gw_block = False
+            key_part, val_part = line.split(":", 1)
+            key_low = key_part.strip().lower()
+            val = val_part.strip()
+            if "ipv4" in key_low or "ip address" in key_low:
+                ip_m = re.search(r"(\d+\.\d+\.\d+\.\d+)", val)
+                if ip_m and not current["ipv4"]:
+                    current["ipv4"] = ip_m.group(1)
+            elif "default gateway" in key_low or "默认网关" in key_low:
+                in_gw_block = True
+                gw_m = re.search(r"(\d+\.\d+\.\d+\.\d+)", val)
+                if gw_m and not current["gateway"]:
+                    current["gateway"] = gw_m.group(1)
+            elif "dns servers" in key_low or "dns 服务器" in key_low:
+                in_dns_block = True
+                ip_m = re.search(r"(\d+\.\d+\.\d+\.\d+)", val)
+                if ip_m and ip_m.group(1) not in current["dns"]:
+                    current["dns"].append(ip_m.group(1))
+        elif in_gw_block:
+            gw_m = re.search(r"^\s*(\d+\.\d+\.\d+\.\d+)\s*$", line)
+            if gw_m and not current["gateway"]:
+                current["gateway"] = gw_m.group(1)
+        elif in_dns_block:
+            ip_m = re.search(r"^\s*(\d+\.\d+\.\d+\.\d+)\s*$", line)
+            if ip_m and ip_m.group(1) not in current["dns"]:
+                current["dns"].append(ip_m.group(1))
+
+    def _is_virtual_adapter(adapter: dict[str, Any]) -> bool:
+        ip = adapter.get("ipv4", "")
+        gw = adapter.get("gateway", "")
+        if ip.startswith(("198.18.", "198.19.")) or gw.startswith(("198.18.", "198.19.")):
+            return True
+        name_low = (adapter.get("name") or "").lower()
+        return any(tok in name_low for tok in ("meta", "wintun", "tailscale", "clash", "mihomo"))
+
+    chosen: dict[str, Any] | None = None
+    if target_lan_ip:
+        chosen = next((a for a in adapters if a["ipv4"] == target_lan_ip), None)
+    if chosen is None and target_gateway:
+        chosen = next((a for a in adapters if a["gateway"] == target_gateway), None)
+    if chosen is None:
+        chosen = next(
+            (a for a in adapters if a["ipv4"] and a["gateway"] and not _is_virtual_adapter(a)),
+            None,
+        )
+    if chosen is None:
+        chosen = next(
+            (a for a in adapters if a["ipv4"] and not _is_virtual_adapter(a)),
+            None,
+        )
+    if chosen is None:
+        chosen = next((a for a in adapters if a["ipv4"] and a["gateway"]), None)
+    if chosen is None:
+        chosen = next((a for a in adapters if a["ipv4"]), None)
+
+    dns_servers: list[str] = []
+    if chosen:
+        for s in chosen["dns"]:
+            if s not in dns_servers:
+                dns_servers.append(s)
+    for a in adapters:
+        if a["ipv4"]:
+            for s in a["dns"]:
+                if s not in dns_servers:
+                    dns_servers.append(s)
+
+    fake_ip = any(s.startswith(("198.18.", "198.19.")) for s in dns_servers)
+    if chosen:
+        return chosen["name"], chosen["ipv4"], chosen["gateway"], dns_servers, fake_ip
+    return "", "", "", dns_servers, fake_ip
+
+
+def normalize_windows_proxy_server(proxy_server: str) -> ProxyState:
+    """Parse Windows Registry `ProxyServer` string (`host:port`, `http://...`, or `http=...;https=...`)."""
+    state = ProxyState()
+    raw = (proxy_server or "").strip()
+    if not raw:
+        return state
+
+    def _split_host_port(val: str) -> tuple[str, str, int]:
+        cleaned = val.strip()
+        scheme = "http"
+        m_sch = re.match(r"^([a-z0-9]+)://(.+)$", cleaned, re.IGNORECASE)
+        if m_sch:
+            scheme = m_sch.group(1).lower()
+            cleaned = m_sch.group(2).strip().rstrip("/")
+        if ":" in cleaned:
+            host, port_str = cleaned.rsplit(":", 1)
+            if port_str.isdigit():
+                return scheme, host.strip("[]"), int(port_str)
+        return scheme, cleaned, 0
+
+    if "=" in raw:
+        for item in raw.split(";"):
+            item = item.strip()
+            if "=" not in item:
+                continue
+            proto, val = item.split("=", 1)
+            proto = proto.strip().lower()
+            _, host, port = _split_host_port(val)
+            if not host or port <= 0:
+                continue
+            if proto == "http":
+                state.http_enabled = True
+                state.http_host = host
+                state.http_port = port
+            elif proto == "https":
+                state.https_enabled = True
+                state.https_host = host
+                state.https_port = port
+            elif proto in ("socks", "socks5"):
+                state.socks_enabled = True
+                state.socks_host = host
+                state.socks_port = port
+    else:
+        scheme, host, port = _split_host_port(raw)
+        if host and port > 0:
+            if scheme.startswith("socks"):
+                state.socks_enabled = True
+                state.socks_host = host
+                state.socks_port = port
+            else:
+                state.http_enabled = True
+                state.http_host = host
+                state.http_port = port
+                state.https_enabled = True
+                state.https_host = host
+                state.https_port = port
+
+    if state.http_enabled and state.http_host and state.http_port:
+        state.effective_proxy_url = f"http://{state.http_host}:{state.http_port}"
+    elif state.https_enabled and state.https_host and state.https_port:
+        state.effective_proxy_url = f"http://{state.https_host}:{state.https_port}"
+    elif state.socks_enabled and state.socks_host and state.socks_port:
+        state.effective_proxy_url = f"socks5://{state.socks_host}:{state.socks_port}"
+    return state
+
+
+def detect_windows_proxy_processes(ps_output: str) -> tuple[list[str], bool, bool]:
+    """Detect running Windows proxy apps/cores from `tasklist` or process command output."""
+    patterns = [
+        ("Shadowrocket", re.compile(r"(?<![-\w])Shadowrocket\.exe\b", re.IGNORECASE)),
+        ("Clash Verge", re.compile(r"(?<![-\w])(?:Clash[\s._-]*Verge\.exe|verge-mihomo\.exe)\b", re.IGNORECASE)),
+        ("Mihomo/Clash", re.compile(r"(?<![-\w])(?:mihomo|clash-meta|clash)\.exe\b", re.IGNORECASE)),
+        ("v2rayN", re.compile(r"(?<![-\w])v2rayN\.exe\b", re.IGNORECASE)),
+        ("Xray", re.compile(r"(?<![-\w])xray\.exe\b", re.IGNORECASE)),
+        ("Sing-box", re.compile(r"(?<![-\w])sing-box\.exe\b", re.IGNORECASE)),
+    ]
+    found: list[str] = []
+    for line in ps_output.splitlines():
+        for label, regex in patterns:
+            if regex.search(line) and label not in found:
+                found.append(label)
+    shadowrocket_active = "Shadowrocket" in found
+    clash_verge_active = "Clash Verge" in found or "Mihomo/Clash" in found
+    return found, shadowrocket_active, clash_verge_active
+
+
+def _read_windows_registry_proxy() -> tuple[bool, str]:
+    if sys.platform != "win32":
+        return False, ""
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ) as key:
+            try:
+                enabled_val, _ = winreg.QueryValueEx(key, "ProxyEnable")
+                enabled = int(enabled_val) == 1
+            except OSError:
+                enabled = False
+            try:
+                server_val, _ = winreg.QueryValueEx(key, "ProxyServer")
+                server = str(server_val or "").strip()
+            except OSError:
+                server = ""
+            return enabled, server
+    except OSError:
+        return False, ""
+
+
+def _read_windows_user_proxy_env() -> str:
+    for var in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
+        val = (os.environ.get(var) or "").strip()
+        if val:
+            return val
+    if sys.platform != "win32":
+        return ""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            for var in ("HTTPS_PROXY", "HTTP_PROXY"):
+                try:
+                    val, _ = winreg.QueryValueEx(key, var)
+                    if str(val or "").strip():
+                        return str(val).strip()
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return ""
+
+
 def collect_local_network_info() -> LocalNetworkInfo:
-    """Detect active macOS network interface (e.g. en0), default gateway, and local LAN IP."""
+    """Detect active network interface, default gateway, and local LAN IP."""
+    if sys.platform == "win32":
+        route_out = _run_cmd(["route", "print", "0.0.0.0"])
+        gateway_ip, lan_ip = parse_windows_route_default(route_out)
+        ipcfg_out = _run_cmd(["ipconfig"])
+        iface, cfg_ip, cfg_gw, _, _ = parse_windows_ipconfig(
+            ipcfg_out,
+            target_lan_ip=lan_ip,
+            target_gateway=gateway_ip,
+        )
+        if not lan_ip:
+            lan_ip = cfg_ip
+        if not gateway_ip:
+            gateway_ip = cfg_gw
+        if not lan_ip:
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.connect(("223.5.5.5", 53))
+                    lan_ip = s.getsockname()[0]
+            except OSError:
+                lan_ip = ""
+        return LocalNetworkInfo(
+            interface=iface or "未知",
+            lan_ip=lan_ip,
+            gateway_ip=gateway_ip,
+            network_label=classify_network_label(iface, lan_ip, gateway_ip),
+        )
+
     route_out = _run_cmd(["route", "-n", "get", "default"])
     iface_match = re.search(r"interface:\s*(\S+)", route_out)
     iface = iface_match.group(1) if iface_match else ""
@@ -458,20 +853,21 @@ def collect_local_network_info() -> LocalNetworkInfo:
 
 async def probe_base_network_quality(local_net: LocalNetworkInfo) -> LocalNetworkInfo:
     """Measure local gateway and domestic backbone latency/jitter/loss with minimal ICMP traffic."""
+    if sys.platform == "win32":
+        gw_cmd = ["ping", "-n", "3", "-w", "1000", local_net.gateway_ip]
+        dom_cmd_1 = ["ping", "-n", "4", "-w", "1000", "223.5.5.5"]
+        dom_cmd_2 = ["ping", "-n", "4", "-w", "1000", "119.29.29.29"]
+    else:
+        gw_cmd = ["/sbin/ping", "-c", "3", "-i", "0.2", "-t", "3", local_net.gateway_ip]
+        dom_cmd_1 = ["/sbin/ping", "-c", "4", "-i", "0.2", "-t", "4", "223.5.5.5"]
+        dom_cmd_2 = ["/sbin/ping", "-c", "4", "-i", "0.2", "-t", "4", "119.29.29.29"]
+
     gw_task = (
-        asyncio.to_thread(
-            _run_ping_sync,
-            ["/sbin/ping", "-c", "3", "-i", "0.2", "-t", "3", local_net.gateway_ip],
-            4.5,
-        )
+        asyncio.to_thread(_run_ping_sync, gw_cmd, 4.5)
         if local_net.gateway_ip
         else None
     )
-    dom_task = asyncio.to_thread(
-        _run_ping_sync,
-        ["/sbin/ping", "-c", "4", "-i", "0.2", "-t", "4", "223.5.5.5"],
-        5.5,
-    )
+    dom_task = asyncio.to_thread(_run_ping_sync, dom_cmd_1, 5.5)
 
     if gw_task is not None:
         gw_res, dom_res = await asyncio.gather(gw_task, dom_task)
@@ -481,11 +877,7 @@ async def probe_base_network_quality(local_net: LocalNetworkInfo) -> LocalNetwor
         dom_res = await dom_task
 
     if dom_res[1] is None:
-        dom_res = await asyncio.to_thread(
-            _run_ping_sync,
-            ["/sbin/ping", "-c", "4", "-i", "0.2", "-t", "4", "119.29.29.29"],
-            5.5,
-        )
+        dom_res = await asyncio.to_thread(_run_ping_sync, dom_cmd_2, 5.5)
 
     local_net.domestic_ping_ms = dom_res[1]
     local_net.domestic_jitter_ms = dom_res[3]
@@ -495,13 +887,26 @@ async def probe_base_network_quality(local_net: LocalNetworkInfo) -> LocalNetwor
 
 def collect_local_proxy_state(configured_proxy_url: str = "auto") -> ProxyState:
     """Gather L1 local proxy, TCP port, DNS, and running process state."""
-    scutil_proxy_out = _run_cmd(["scutil", "--proxy"])
-    scutil_dns_out = _run_cmd(["scutil", "--dns"])
-    ps_out = _run_cmd(["ps", "-eo", "command"])
+    if sys.platform == "win32":
+        proxy_enabled, proxy_server = _read_windows_registry_proxy()
+        if proxy_enabled and proxy_server:
+            state = normalize_windows_proxy_server(proxy_server)
+        else:
+            env_proxy = _read_windows_user_proxy_env()
+            state = normalize_windows_proxy_server(env_proxy) if env_proxy else ProxyState()
 
-    state = parse_scutil_proxy(scutil_proxy_out)
-    dns_servers, fake_ip = parse_scutil_dns(scutil_dns_out)
-    apps, sr_active, cv_active = detect_proxy_processes(ps_out)
+        ipcfg_all = _run_cmd(["ipconfig", "/all"])
+        _, _, _, dns_servers, fake_ip = parse_windows_ipconfig(ipcfg_all)
+        task_out = _run_cmd(["tasklist", "/FO", "CSV", "/NH"])
+        apps, sr_active, cv_active = detect_windows_proxy_processes(task_out)
+    else:
+        scutil_proxy_out = _run_cmd(["scutil", "--proxy"])
+        scutil_dns_out = _run_cmd(["scutil", "--dns"])
+        ps_out = _run_cmd(["ps", "-eo", "command"])
+
+        state = parse_scutil_proxy(scutil_proxy_out)
+        dns_servers, fake_ip = parse_scutil_dns(scutil_dns_out)
+        apps, sr_active, cv_active = detect_proxy_processes(ps_out)
 
     state.dns_servers = dns_servers
     state.fake_ip_dns = fake_ip

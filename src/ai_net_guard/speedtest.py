@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import locale
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from collections.abc import Callable
@@ -30,21 +33,50 @@ def _now_ts() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _curl_bin() -> str:
+    if sys.platform == "win32":
+        return shutil.which("curl.exe") or "curl.exe"
+    return "/usr/bin/curl"
+
+
+def _ping_cmd(count: int, target: str, timeout_sec: int) -> list[str]:
+    if sys.platform == "win32":
+        return ["ping", "-n", str(count), "-w", "1000", target]
+    return ["/sbin/ping", "-c", str(count), "-i", "0.25", "-t", str(timeout_sec), target]
+
+
+def _decode_bytes(data: bytes) -> str:
+    if not data:
+        return ""
+    for enc in ("utf-8", "cp936", "gbk", locale.getpreferredencoding(False)):
+        if not enc:
+            continue
+        try:
+            return data.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
 def _run_cmd(
     cmd: list[str],
     timeout: float = 10.0,
     input_bytes: bytes | None = None,
 ) -> tuple[int, str, str]:
     try:
+        kwargs: dict[str, Any] = {}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.run(
             cmd,
             input=input_bytes,
             capture_output=True,
             timeout=timeout,
             check=False,
+            **kwargs,
         )
-        out = proc.stdout.decode("utf-8", errors="replace") if proc.stdout else ""
-        err = proc.stderr.decode("utf-8", errors="replace") if proc.stderr else ""
+        out = _decode_bytes(proc.stdout or b"")
+        err = _decode_bytes(proc.stderr or b"")
         return proc.returncode, out, err
     except (OSError, subprocess.SubprocessError) as exc:
         return -1, "", str(exc)
@@ -271,7 +303,7 @@ class SpeedtestManager:
         if clean_mode not in VALID_MODES:
             return False, f"不支持的测速模式: {mode}（仅支持 lite / native）"
         if clean_mode == "native" and not Path(NETWORK_QUALITY_BIN).is_file():
-            return False, "当前系统未找到 macOS 原生 networkQuality 命令"
+            return False, "当前系统未找到 macOS 原生 networkQuality 命令（native 模式仅支持 macOS）"
 
         clean_tag = str(tag or "自动").strip()[:16] or "自动"
         with self._lock:
@@ -306,8 +338,9 @@ class SpeedtestManager:
         exit_ip: str | None = None
         carrier = "未识别"
 
+        curl = _curl_bin()
         rc, out, _ = _run_cmd(
-            ["/usr/bin/curl", "--noproxy", "*", "-s", "--max-time", "5", "https://myip.ipip.net/json"],
+            [curl, "--noproxy", "*", "-s", "--max-time", "5", "https://myip.ipip.net/json"],
             timeout=6.0,
         )
         if rc == 0 and out.strip():
@@ -327,7 +360,7 @@ class SpeedtestManager:
                 pass
 
         rc, out, _ = _run_cmd(
-            ["/usr/bin/curl", "--noproxy", "*", "-s", "--max-time", "5", "https://myip.ipip.net"],
+            [curl, "--noproxy", "*", "-s", "--max-time", "5", "https://myip.ipip.net"],
             timeout=6.0,
         )
         if rc == 0 and out.strip():
@@ -341,7 +374,7 @@ class SpeedtestManager:
                 return exit_ip, carrier
 
         rc, out, _ = _run_cmd(
-            ["/usr/bin/curl", "--noproxy", "*", "-s", "--max-time", "5", "-A", "curl/8.0", "http://cip.cc"],
+            [curl, "--noproxy", "*", "-s", "--max-time", "5", "-A", "curl/8.0", "http://cip.cc"],
             timeout=6.0,
         )
         if rc == 0 and out.strip():
@@ -359,18 +392,21 @@ class SpeedtestManager:
 
     @staticmethod
     def _ping_gateway_and_tower(gateway_ip: str) -> tuple[float | None, float | None, float | None, float | None, float | None]:
+        is_win = sys.platform == "win32"
+        timeout_6 = 9.0 if is_win else 7.0
+        timeout_10 = 15.0 if is_win else 11.0
         gateway_ms = None
         gateway_loss = None
         if gateway_ip:
-            _, out_gw, _ = _run_cmd(["/sbin/ping", "-c", "6", "-i", "0.25", "-t", "6", gateway_ip], timeout=7.0)
+            _, out_gw, _ = _run_cmd(_ping_cmd(6, gateway_ip, 6), timeout=timeout_6)
             _, gw_avg, _, _, gw_loss = parse_ping_output(out_gw)
             gateway_ms = gw_avg
             gateway_loss = gw_loss
 
-        _, out_tw, _ = _run_cmd(["/sbin/ping", "-c", "10", "-i", "0.25", "-t", "8", "223.5.5.5"], timeout=9.0)
+        _, out_tw, _ = _run_cmd(_ping_cmd(10, "223.5.5.5", 8), timeout=timeout_10)
         _, tw_avg, _, tw_jit, tw_loss = parse_ping_output(out_tw)
         if tw_avg is None:
-            _, out_tw2, _ = _run_cmd(["/sbin/ping", "-c", "6", "-i", "0.25", "-t", "6", "119.29.29.29"], timeout=7.0)
+            _, out_tw2, _ = _run_cmd(_ping_cmd(6, "119.29.29.29", 6), timeout=timeout_6)
             _, tw_avg, _, tw_jit, tw_loss = parse_ping_output(out_tw2)
         return gateway_ms, gateway_loss, tw_avg, tw_jit, tw_loss
 
@@ -436,13 +472,15 @@ class SpeedtestManager:
                 ("清华镜像", "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/ls-lR.gz", ["-r", "0-2097151"]),
                 ("Cloudflare", "https://speed.cloudflare.com/__down?bytes=1500000", []),
             ]
+            curl = _curl_bin()
+            null_sink = os.devnull
             for src_name, url, extra_args in direct_targets:
                 cmd = [
-                    "/usr/bin/curl",
+                    curl,
                     "--noproxy",
                     "*",
                     "-o",
-                    "/dev/null",
+                    null_sink,
                     "-s",
                     "--max-time",
                     "8",
@@ -476,11 +514,11 @@ class SpeedtestManager:
             if proxy_url:
                 _, out_px, _ = _run_cmd(
                     [
-                        "/usr/bin/curl",
+                        curl,
                         "-x",
                         proxy_url,
                         "-o",
-                        "/dev/null",
+                        null_sink,
                         "-s",
                         "--max-time",
                         "10",
@@ -505,11 +543,11 @@ class SpeedtestManager:
 
                 _, out_gg, _ = _run_cmd(
                     [
-                        "/usr/bin/curl",
+                        curl,
                         "-x",
                         proxy_url,
                         "-o",
-                        "/dev/null",
+                        null_sink,
                         "-s",
                         "--max-time",
                         "6",
@@ -540,7 +578,7 @@ class SpeedtestManager:
                     (
                         "proxy",
                         [
-                            "/usr/bin/curl",
+                            curl,
                             "-x",
                             proxy_url,
                             "-X",
@@ -548,7 +586,7 @@ class SpeedtestManager:
                             "--data-binary",
                             "@-",
                             "-o",
-                            "/dev/null",
+                            null_sink,
                             "-s",
                             "--max-time",
                             "8",
@@ -562,7 +600,7 @@ class SpeedtestManager:
                 (
                     "direct",
                     [
-                        "/usr/bin/curl",
+                        curl,
                         "--noproxy",
                         "*",
                         "-X",
@@ -570,7 +608,7 @@ class SpeedtestManager:
                         "--data-binary",
                         "@-",
                         "-o",
-                        "/dev/null",
+                        null_sink,
                         "-s",
                         "--max-time",
                         "8",
