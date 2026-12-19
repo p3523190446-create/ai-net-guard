@@ -1197,7 +1197,7 @@ class ClashVergeManager:
                 *[f"DOMAIN-SUFFIX,{d},DIRECT" for d in direct_list],
                 *UNIFIED_PROXY_RULES,
                 *[f"DOMAIN-SUFFIX,{d},{MAIN_GROUP}" for d in proxy_list],
-                *CN_TAIL_RULES,
+                "DOMAIN-SUFFIX,cn,DIRECT",
                 "GEOIP,CN,DIRECT",
                 f"MATCH,{MAIN_GROUP}",
             ],
