@@ -332,6 +332,124 @@ def test_feishu_routing_permissions_dedup_and_api(tmp_path: Path, monkeypatch) -
     assert fresh_exec_ok["agent_spec"]["mode"] == "exec"
     assert fresh_exec_ok["agent_spec"]["fresh_session"] is True
 
+    # Mobile model view & switch commands
+    view_model = asyncio.run(
+        handle_feishu_command(
+            text="模型",
+            sender_open_id="ou_owner",
+            monitor=monitor,
+            allowed_open_ids=["ou_owner"],
+            enforce_whitelist=True,
+        )
+    )
+    assert view_model["ok"] is True
+    assert view_model["route"] == "builtin"
+    assert "neon" in view_model["reply"]
+
+    blocked_switch = asyncio.run(
+        handle_feishu_command(
+            text="模型 neon",
+            sender_open_id="ou_newuser",
+            monitor=monitor,
+            allowed_open_ids=[],
+            enforce_whitelist=True,
+        )
+    )
+    assert blocked_switch["authorized"] is False
+
+    set_default = asyncio.run(
+        handle_feishu_command(
+            text="模型 neon",
+            sender_open_id="ou_owner",
+            monitor=monitor,
+            allowed_open_ids=["ou_owner"],
+            enforce_whitelist=True,
+        )
+    )
+    assert set_default["ok"] is True
+    assert monitor.feishu.config.agent_model == "gemini-4-neon-medium"
+
+    set_deep = asyncio.run(
+        handle_feishu_command(
+            text="模型 深度 neon-h",
+            sender_open_id="ou_owner",
+            monitor=monitor,
+            allowed_open_ids=["ou_owner"],
+            enforce_whitelist=True,
+        )
+    )
+    assert set_deep["ok"] is True
+    assert monitor.feishu.config.agent_deep_model == "gemini-4-neon-high"
+
+    # Single-turn model override prefixes
+    once_neon = asyncio.run(
+        handle_feishu_command(
+            text="neon: 分析一下日志",
+            sender_open_id="ou_owner",
+            monitor=monitor,
+            allowed_open_ids=["ou_owner"],
+            enforce_whitelist=True,
+        )
+    )
+    assert once_neon["route"] == "agent"
+    assert once_neon["agent_spec"]["model"] == "gemini-4-neon-medium"
+    assert once_neon["agent_spec"]["mode"] == "readonly"
+    assert once_neon["agent_spec"]["fresh_session"] is False
+
+    once_neon_cli = asyncio.run(
+        handle_feishu_command(
+            text="neon-h cli: 排查服务端口",
+            sender_open_id="ou_owner",
+            monitor=monitor,
+            allowed_open_ids=["ou_owner"],
+            enforce_whitelist=True,
+        )
+    )
+    assert once_neon_cli["route"] == "agent"
+    assert once_neon_cli["agent_spec"]["model"] == "gemini-4-neon-high"
+    assert once_neon_cli["agent_spec"]["mode"] == "cli_fresh"
+    assert once_neon_cli["agent_spec"]["fresh_session"] is True
+
+    monitor.feishu.config.allow_exec_mode = False
+    once_opus_denied = asyncio.run(
+        handle_feishu_command(
+            text="opus 执行: 跑测试",
+            sender_open_id="ou_owner",
+            monitor=monitor,
+            allowed_open_ids=["ou_owner"],
+            enforce_whitelist=True,
+        )
+    )
+    assert once_opus_denied["ok"] is False
+
+    monitor.feishu.config.allow_exec_mode = True
+    once_opus_exec = asyncio.run(
+        handle_feishu_command(
+            text="opus 执行: 跑测试",
+            sender_open_id="ou_owner",
+            monitor=monitor,
+            allowed_open_ids=["ou_owner"],
+            enforce_whitelist=True,
+        )
+    )
+    assert once_opus_exec["ok"] is True
+    assert once_opus_exec["agent_spec"]["model"] == "claude-opus-5-5-medium"
+    assert once_opus_exec["agent_spec"]["mode"] == "exec"
+    assert once_opus_exec["agent_spec"]["fresh_session"] is False
+
+    once_opus_fresh_exec = asyncio.run(
+        handle_feishu_command(
+            text="opus 新执行: 跑测试",
+            sender_open_id="ou_owner",
+            monitor=monitor,
+            allowed_open_ids=["ou_owner"],
+            enforce_whitelist=True,
+        )
+    )
+    assert once_opus_fresh_exec["ok"] is True
+    assert once_opus_fresh_exec["agent_spec"]["mode"] == "exec"
+    assert once_opus_fresh_exec["agent_spec"]["fresh_session"] is True
+
     # Message ID deduplication
     assert monitor.feishu._is_duplicate_message("om_1") is False
     assert monitor.feishu._is_duplicate_message("om_1") is True

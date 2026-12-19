@@ -74,6 +74,83 @@ DEEP_PREFIX_RE = re.compile(r"^(?:深度|deep)\s*[:：]\s*(.+)$", re.IGNORECASE 
 READ_PREFIX_RE = re.compile(r"^(?:查|问|分析)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
 SEND_FILE_CMD_RE = re.compile(r"^(?:发文件|发送文件|sendfile)\s+(.+)$", re.IGNORECASE)
 
+MODEL_ALIASES: dict[str, str] = {
+    "neon": "gemini-4-neon-medium",
+    "neon-m": "gemini-4-neon-medium",
+    "neon-l": "gemini-4-neon-low",
+    "neon-low": "gemini-4-neon-low",
+    "neon-h": "gemini-4-neon-high",
+    "neon-high": "gemini-4-neon-high",
+    "neon-x": "gemini-4-neon-xhigh",
+    "neon-xhigh": "gemini-4-neon-xhigh",
+    "carbon": "gemini-4-carbon-medium",
+    "carbon-m": "gemini-4-carbon-medium",
+    "carbon-l": "gemini-4-carbon-low",
+    "carbon-low": "gemini-4-carbon-low",
+    "carbon-h": "gemini-4-carbon-high",
+    "carbon-high": "gemini-4-carbon-high",
+    "hydrogen": "gemini-4-hydrogen-medium",
+    "hydrogen-m": "gemini-4-hydrogen-medium",
+    "fast": "gemini-4-hydrogen-medium",
+    "hydrogen-l": "gemini-4-hydrogen-low",
+    "hydrogen-low": "gemini-4-hydrogen-low",
+    "hydrogen-h": "gemini-4-hydrogen-high",
+    "hydrogen-high": "gemini-4-hydrogen-high",
+    "orch": "gemini-pro-orchestrator-neon",
+    "orchestrator": "gemini-pro-orchestrator-neon",
+    "opus": "claude-opus-5-5-medium",
+    "opus-m": "claude-opus-5-5-medium",
+    "opus-h": "claude-opus-5-5-high",
+    "opus-high": "claude-opus-5-5-high",
+    "sonnet": "claude-sonnet-5-5-medium",
+    "sonnet-m": "claude-sonnet-5-5-medium",
+    "sonnet-h": "claude-sonnet-5-5-high",
+    "sonnet-high": "claude-sonnet-5-5-high",
+}
+MODEL_ID_RE = re.compile(r"^(?:gemini|claude)-[a-z0-9-]+$", re.IGNORECASE)
+MODEL_VIEW_CMDS = frozenset({"模型", "/model", "当前模型", "models"})
+MODEL_SET_DEEP_RE = re.compile(r"^(?:深度模型|模型\s+深度|cli模型)\s+(.+)$", re.IGNORECASE)
+MODEL_SET_DEFAULT_RE = re.compile(r"^(?:模型|切模型|切换模型|/model)\s+(.+)$", re.IGNORECASE)
+_SORTED_ALIASES = "|".join(re.escape(k) for k in sorted(MODEL_ALIASES, key=len, reverse=True))
+MODEL_ONCE_PREFIX_RE = re.compile(
+    rf"^({_SORTED_ALIASES})(?:\s+(cli|新分析|执行|新执行))?\s*[:：]\s*(.+)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def resolve_model_alias(token: str) -> str | None:
+    """Resolve a short mobile model alias or full Gemini/Claude model ID."""
+    clean = (token or "").strip().lower()
+    if not clean:
+        return None
+    if clean in MODEL_ALIASES:
+        return MODEL_ALIASES[clean]
+    if MODEL_ID_RE.match(clean):
+        return clean
+    return None
+
+
+def _model_help_text(machine: str, default_model: str, deep_model: str) -> str:
+    return (
+        f"【{machine} 模型配置】\n"
+        f"日常默认：{default_model}\n"
+        f"cli:/深度: 强模型：{deep_model}\n\n"
+        "可用简写：\n"
+        "• neon / neon-l / neon-h / neon-x（Gemini 4 Neon）\n"
+        "• carbon / carbon-l / carbon-h（Gemini 4 Carbon）\n"
+        "• hydrogen / fast / hydrogen-h（Gemini 4 Hydrogen）\n"
+        "• orch（Orchestrator Neon）\n"
+        "• opus / opus-h（Claude Opus 5.5）\n"
+        "• sonnet / sonnet-h（Claude Sonnet 5.5）\n\n"
+        "切换默认：\n"
+        "• 模型 neon（切日常默认）\n"
+        "• 模型 深度 neon-h（切 cli:/深度: 默认）\n"
+        "单次指定（不改默认）：\n"
+        "• neon: 你的问题\n"
+        "• neon-h cli: 排查日志\n"
+        "• opus 执行: 跑测试"
+    )
+
 MSG_DEDUP_TTL_SEC = 600.0
 MSG_DEDUP_MAX_SIZE = 500
 
@@ -184,6 +261,8 @@ def _help_text(machine_name: str, agent_enabled: bool, allow_exec: bool) -> str:
                     if allow_exec
                     else "• 执行模式当前已关闭（仅只读查询与分析）"
                 ),
+                "• 模型 / 模型 neon / 模型 深度 neon-h：查看或切换默认模型",
+                "• neon: <问题> / neon-h cli: <问题>：单次指定模型（支持 neon/carbon/hydrogen/orch/opus/sonnet）",
                 "• 新对话 / 任务状态 / 取消：管理多轮上下文与后台任务",
             ]
         )
@@ -287,6 +366,58 @@ async def handle_feishu_command(
             "authorized": True,
             "route": "builtin",
             "reply": f"[{machine}] 当前空闲，无正在运行的 Antigravity 任务。",
+            "files_to_send": [],
+        }
+
+    if cmd in MODEL_VIEW_CMDS:
+        return {
+            "ok": True,
+            "authorized": True,
+            "route": "builtin",
+            "reply": _model_help_text(machine, cfg.agent_model, cfg.agent_deep_model),
+            "files_to_send": [],
+        }
+
+    set_deep_match = MODEL_SET_DEEP_RE.match(raw_clean)
+    set_default_match = MODEL_SET_DEFAULT_RE.match(raw_clean)
+    if set_deep_match or set_default_match:
+        if enforce_whitelist and not wl:
+            return {
+                "ok": False,
+                "authorized": False,
+                "route": "builtin",
+                "reply": (
+                    f"为保护配置安全，请先在 18888/#guard 绑定你的 Open ID"
+                    f"（{sender_open_id or '未识别'}）后再切换模型。"
+                ),
+                "files_to_send": [],
+            }
+        is_deep = set_deep_match is not None
+        token = (set_deep_match.group(1) if set_deep_match else set_default_match.group(1)).strip()  # type: ignore[union-attr]
+        resolved = resolve_model_alias(token)
+        if not resolved:
+            return {
+                "ok": False,
+                "authorized": True,
+                "route": "builtin",
+                "reply": f"[{machine}] 未识别模型「{token}」。\n\n{_model_help_text(machine, cfg.agent_model, cfg.agent_deep_model)}",
+                "files_to_send": [],
+            }
+        if feishu_svc is not None and hasattr(feishu_svc, "update_config"):
+            if is_deep:
+                feishu_svc.update_config(agent_deep_model=resolved)
+            else:
+                feishu_svc.update_config(agent_model=resolved)
+        elif is_deep:
+            cfg.agent_deep_model = resolved
+        else:
+            cfg.agent_model = resolved
+        slot_label = "cli:/深度: 强模型" if is_deep else "日常默认模型"
+        return {
+            "ok": True,
+            "authorized": True,
+            "route": "builtin",
+            "reply": f"[{machine}] 已将{slot_label}切换为：{resolved}",
             "files_to_send": [],
         }
 
@@ -454,6 +585,7 @@ async def handle_feishu_command(
             "files_to_send": [],
         }
 
+    model_once_match = MODEL_ONCE_PREFIX_RE.match(raw_clean)
     fresh_exec_match = FRESH_EXEC_PREFIX_RE.match(raw_clean)
     exec_match = EXEC_PREFIX_RE.match(raw_clean)
     cli_fresh_match = CLI_FRESH_PREFIX_RE.match(raw_clean)
@@ -461,7 +593,31 @@ async def handle_feishu_command(
     read_match = READ_PREFIX_RE.match(raw_clean)
     fresh_session = False
 
-    if fresh_exec_match:
+    if model_once_match:
+        alias_tok = model_once_match.group(1).strip()
+        sub_mode = (model_once_match.group(2) or "").strip().lower()
+        agent_prompt = model_once_match.group(3).strip()
+        model = resolve_model_alias(alias_tok) or (cfg.agent_model or "gemini-4-hydrogen-medium")
+        if sub_mode in ("cli", "新分析"):
+            mode = "cli_fresh"
+            mode_label = "CLI 新对话分析"
+            fresh_session = True
+        elif sub_mode in ("执行", "新执行"):
+            if not cfg.allow_exec_mode:
+                return {
+                    "ok": False,
+                    "authorized": True,
+                    "route": "builtin",
+                    "reply": f"[{machine}] 当前已关闭「{sub_mode}:」写操作模式，请先在 18888/#guard 勾选允许。",
+                    "files_to_send": [],
+                }
+            mode = "exec"
+            fresh_session = sub_mode == "新执行"
+            mode_label = "新对话执行模式" if fresh_session else "执行模式"
+        else:
+            mode = "readonly"
+            mode_label = "只读查找/分析"
+    elif fresh_exec_match:
         if not cfg.allow_exec_mode:
             return {
                 "ok": False,

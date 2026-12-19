@@ -797,7 +797,14 @@
               <select id="fs-agent-model">
                 <option value="gemini-4-hydrogen-medium">Gemini 4 Hydrogen (Medium · 快速省额)</option>
                 <option value="gemini-4-carbon-medium">Gemini 4 Carbon (Medium · 均衡)</option>
+                <option value="gemini-4-carbon-high">Gemini 4 Carbon (High · 深入)</option>
                 <option value="gemini-4-neon-medium">Gemini 4 Neon (Medium · 旗舰推理)</option>
+                <option value="gemini-4-neon-high">Gemini 4 Neon (High · 强推理)</option>
+                <option value="gemini-4-neon-xhigh">Gemini 4 Neon (XHigh · 极限推理)</option>
+                <option value="gemini-pro-orchestrator-neon">Orchestrator (Neon · 编排)</option>
+                <option value="claude-opus-5-5-medium">Claude Opus 5.5 (Medium)</option>
+                <option value="claude-opus-5-5-high">Claude Opus 5.5 (High)</option>
+                <option value="claude-sonnet-5-5-medium">Claude Sonnet 5.5 (Medium)</option>
               </select>
             </div>
             <div class="field">
@@ -1640,7 +1647,14 @@
           document.getElementById('fs-machine-name').value = fs.machine_name;
         }
         if (document.activeElement.id !== 'fs-agent-model' && fs.agent_model) {
-          document.getElementById('fs-agent-model').value = fs.agent_model;
+          const sel = document.getElementById('fs-agent-model');
+          if (!Array.from(sel.options).some(opt => opt.value === fs.agent_model)) {
+            const extra = document.createElement('option');
+            extra.value = fs.agent_model;
+            extra.textContent = `${fs.agent_model} (自定义)`;
+            sel.appendChild(extra);
+          }
+          sel.value = fs.agent_model;
         }
         if (document.activeElement.id !== 'fs-open-ids' && Array.isArray(fs.allowed_open_ids) && fs.allowed_open_ids.length) {
           document.getElementById('fs-open-ids').value = fs.allowed_open_ids.join(', ');
