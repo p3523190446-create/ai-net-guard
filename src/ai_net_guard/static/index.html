@@ -785,9 +785,21 @@
             <span class="badge info" id="feishu-badge">待配置</span>
           </h2>
           <p class="muted" style="font-size:12.5px;margin-top:0;">
-            采用国内飞书 WebSocket 长连接，无需公网 IP。手机飞书发送「状态 / 外出开启 / 外出关闭 / 熄屏 / 切节点」即可查 Mac 状态并远程控制。
+            采用国内飞书 WebSocket 长连接，无需公网 IP。快捷指令（<code>状态 / 外出开启 / 外出关闭 / 熄屏 / 切节点 / 发文件 路径</code>）0 Token 秒回；直接发自然语言会调用本机无头 Antigravity (<code>agy</code> CLI) 查资料、分析日志，加 <code>深度:</code> 切强模型，加 <code>执行:</code> 授权运行任务（需绑定白名单）。
           </p>
           <div class="form-grid" style="margin-top:10px;">
+            <div class="field">
+              <label>机器名称（多机各自建独立应用）</label>
+              <input id="fs-machine-name" type="text" placeholder="Mac 或 Windows">
+            </div>
+            <div class="field">
+              <label>Antigravity 默认模型</label>
+              <select id="fs-agent-model">
+                <option value="gemini-4-hydrogen-medium">Gemini 4 Hydrogen (Medium · 快速省额)</option>
+                <option value="gemini-4-carbon-medium">Gemini 4 Carbon (Medium · 均衡)</option>
+                <option value="gemini-4-neon-medium">Gemini 4 Neon (Medium · 旗舰推理)</option>
+              </select>
+            </div>
             <div class="field">
               <label>飞书自建应用 App ID</label>
               <input id="fs-app-id" type="text" placeholder="cli_a7xxxxxxxxxx">
@@ -810,9 +822,16 @@
               <input id="fs-enabled" type="checkbox"> 启用飞书长连接机器人
             </label>
             <label style="font-size:13px;display:flex;align-items:center;gap:6px;">
+              <input id="fs-agent-enabled" type="checkbox" checked> 启用 Antigravity 查资料/分析 (agy CLI)
+            </label>
+            <label style="font-size:13px;display:flex;align-items:center;gap:6px;">
+              <input id="fs-allow-exec" type="checkbox" checked> 允许「执行:」写操作（需白名单）
+            </label>
+            <label style="font-size:13px;display:flex;align-items:center;gap:6px;">
               <input id="fs-alert" type="checkbox" checked> 外出低电量主动推飞书
             </label>
             <button class="btn primary sm" onclick="saveFeishuConfig()">💾 保存并连接飞书</button>
+            <button class="btn sm" id="fs-bind-btn" style="display:none;" onclick="bindLastFeishuSender()">🔒 绑定最近发信人 Open ID</button>
           </div>
           <div class="muted" id="feishu-meta" style="font-size:12px;margin-top:10px;">SDK 与连接状态检查中...</div>
         </div>
@@ -824,6 +843,7 @@
             <button class="btn sm" onclick="testFeishuCmd('外出开启')">外出开启</button>
             <button class="btn sm" onclick="testFeishuCmd('切节点')">切节点</button>
             <button class="btn sm" onclick="testFeishuCmd('帮助')">帮助</button>
+            <button class="btn sm" onclick="testFeishuCmd('列出 ~/Workspace 顶层目录有哪些文件夹，简短回答')">查目录(Agent)</button>
           </div>
           <div style="display:flex;gap:8px;">
             <input id="fs-test-input" type="text" value="状态" placeholder="输入飞书指令..." style="flex:1;background:#0a1222;border:1px solid var(--border);color:var(--text);border-radius:9px;padding:8px 11px;font-size:13px;">
@@ -1610,8 +1630,17 @@
       const fMeta = document.getElementById('feishu-meta');
       if (fBadge && fMeta) {
         fBadge.className = `badge ${fs.connected ? 'ok' : (fs.enabled ? 'warn' : 'info')}`;
-        fBadge.textContent = fs.connected ? 'WebSocket 已在线' : (fs.enabled ? '重连/等待凭证' : '未启用');
-        fMeta.textContent = `SDK: ${fs.sdk_installed ? 'lark-oapi 已就绪' : '未安装'} · App ID: ${fs.app_id_preview || '未填'} · 密钥: ${fs.has_secret ? '已保存' : '未填'}${fs.last_error ? ' · ' + fs.last_error : ''}`;
+        fBadge.textContent = fs.connected ? `WebSocket 已在线 · ${fs.machine_name || ''}` : (fs.enabled ? '重连/等待凭证' : '未启用');
+        const agyTxt = fs.agy_available ? `agy CLI 已就绪(${fs.agy_bin_preview || 'agy'})` : '未检测到 agy CLI';
+        const lastAg = fs.last_agent_result ? ` · 上次Agent: ${fs.last_agent_result.ok ? '成功' : '失败'}(${fs.last_agent_result.duration_sec}s)` : '';
+        const activeAg = fs.active_task ? ` · 执行中(${fs.active_task.elapsed_sec}s)` : '';
+        fMeta.textContent = `SDK: ${fs.sdk_installed ? 'lark-oapi 已就绪' : '未安装'} · ${agyTxt} · App ID: ${fs.app_id_preview || '未填'} · 密钥: ${fs.has_secret ? '已保存' : '未填'}${activeAg}${lastAg}${fs.last_error ? ' · ' + fs.last_error : ''}`;
+        if (document.activeElement.id !== 'fs-machine-name' && fs.machine_name) {
+          document.getElementById('fs-machine-name').value = fs.machine_name;
+        }
+        if (document.activeElement.id !== 'fs-agent-model' && fs.agent_model) {
+          document.getElementById('fs-agent-model').value = fs.agent_model;
+        }
         if (document.activeElement.id !== 'fs-open-ids' && Array.isArray(fs.allowed_open_ids) && fs.allowed_open_ids.length) {
           document.getElementById('fs-open-ids').value = fs.allowed_open_ids.join(', ');
         }
@@ -1619,7 +1648,18 @@
           document.getElementById('fs-notify-id').value = fs.notify_chat_id;
         }
         document.getElementById('fs-enabled').checked = !!fs.enabled;
+        document.getElementById('fs-agent-enabled').checked = fs.agent_enabled !== false;
+        document.getElementById('fs-allow-exec').checked = fs.allow_exec_mode !== false;
         document.getElementById('fs-alert').checked = fs.notify_on_alert !== false;
+        const bindBtn = document.getElementById('fs-bind-btn');
+        if (bindBtn) {
+          const wl = Array.isArray(fs.allowed_open_ids) ? fs.allowed_open_ids : [];
+          const showBind = !!(fs.last_sender_open_id && !wl.includes(fs.last_sender_open_id));
+          bindBtn.style.display = showBind ? 'inline-flex' : 'none';
+          if (showBind) {
+            bindBtn.textContent = `🔒 绑定发信人 (${fs.last_sender_open_id.slice(0, 8)}…)`;
+          }
+        }
       }
     }
 
@@ -1649,14 +1689,18 @@
     }
 
     async function saveFeishuConfig() {
+      const machine_name = document.getElementById('fs-machine-name').value.trim();
+      const agent_model = document.getElementById('fs-agent-model').value;
       const app_id = document.getElementById('fs-app-id').value.trim();
       const app_secret = document.getElementById('fs-app-secret').value.trim();
       const openIdsRaw = document.getElementById('fs-open-ids').value.trim();
       const allowed_open_ids = openIdsRaw ? openIdsRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
       const notify_chat_id = document.getElementById('fs-notify-id').value.trim();
       const enabled = document.getElementById('fs-enabled').checked;
+      const agent_enabled = document.getElementById('fs-agent-enabled').checked;
+      const allow_exec_mode = document.getElementById('fs-allow-exec').checked;
       const notify_on_alert = document.getElementById('fs-alert').checked;
-      const payload = { enabled, allowed_open_ids, notify_chat_id, notify_on_alert };
+      const payload = { machine_name, agent_model, enabled, agent_enabled, allow_exec_mode, allowed_open_ids, notify_chat_id, notify_on_alert };
       if (app_id) payload.app_id = app_id;
       if (app_secret) payload.app_secret = app_secret;
       const res = await fetch('/api/feishu/config', {
@@ -1666,6 +1710,13 @@
       document.getElementById('fs-app-secret').value = '';
       loadOuting();
       showToast(st.connected ? '✅ 飞书智能体已连接在线' : '✅ 飞书配置已保存');
+    }
+
+    async function bindLastFeishuSender() {
+      const res = await fetch('/api/feishu/bind-last-sender', { method: 'POST' });
+      const data = await res.json();
+      loadOuting();
+      showToast(data.message || (data.ok ? '✅ 已绑定发信人' : '绑定失败'));
     }
 
     async function testFeishuCmd(preset) {
