@@ -71,6 +71,13 @@ class FeishuConfigRequest(BaseModel):
     allowed_open_ids: list[str] | None = None
     notify_chat_id: str | None = None
     notify_on_alert: bool | None = None
+    machine_name: str | None = None
+    agent_enabled: bool | None = None
+    agent_model: str | None = None
+    agent_deep_model: str | None = None
+    agent_timeout_sec: int | None = None
+    allow_exec_mode: bool | None = None
+    agy_bin: str | None = None
 
 
 class FeishuTestCommandRequest(BaseModel):
@@ -603,7 +610,18 @@ def create_app(config: AppConfig | None = None, start_monitor: bool = True) -> F
             allowed_open_ids=req.allowed_open_ids,
             notify_chat_id=req.notify_chat_id,
             notify_on_alert=req.notify_on_alert,
+            machine_name=req.machine_name,
+            agent_enabled=req.agent_enabled,
+            agent_model=req.agent_model,
+            agent_deep_model=req.agent_deep_model,
+            agent_timeout_sec=req.agent_timeout_sec,
+            allow_exec_mode=req.allow_exec_mode,
+            agy_bin=req.agy_bin,
         )
+
+    @app.post("/api/feishu/bind-last-sender")
+    def api_feishu_bind_last_sender() -> dict[str, Any]:
+        return monitor.feishu.bind_last_sender()
 
     @app.post("/api/feishu/test-command")
     async def api_feishu_test_command(req: FeishuTestCommandRequest) -> dict[str, Any]:
@@ -612,6 +630,7 @@ def create_app(config: AppConfig | None = None, start_monitor: bool = True) -> F
             sender_open_id=req.sender_open_id,
             monitor=monitor,
             enforce_whitelist=False,
+            execute_agent_inline=True,
         )
 
     return app
