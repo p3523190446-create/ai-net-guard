@@ -191,15 +191,18 @@ def cmd_start(args: argparse.Namespace) -> int:
         launch_exe = str(pyw_exe if pyw_exe.is_file() else py_exe)
         flags = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
             | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
+        startupinfo.wShowWindow = 0
         proc = subprocess.Popen(
             [launch_exe, "-m", "ai_net_guard.cli", "serve", "--port", str(port)],
             stdin=subprocess.DEVNULL,
             stdout=log_fh,
             stderr=log_fh,
             creationflags=flags,
+            startupinfo=startupinfo,
         )
     else:
         proc = subprocess.Popen(
