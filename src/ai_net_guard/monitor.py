@@ -15,6 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from .agy_quota import AgyQuotaCache
 from .antigravity_watchdog import AntigravityWatchdog
 from .config import (
     AppConfig,
@@ -242,6 +243,7 @@ class NetworkMonitor:
         )
         self.outing = OutingManager()
         self.feishu = FeishuBotService(self)
+        self.ag_quota = AgyQuotaCache(ttl_sec=15.0, timeout_sec=12.0)
         self.speedtest = SpeedtestManager()
 
     @staticmethod
@@ -1189,6 +1191,10 @@ class NetworkMonitor:
         out = self.outing.status(network_healthy=net_ok)
         out["feishu"] = self.feishu.status_dict()
         return out
+
+    def get_antigravity_quota(self, refresh: bool = False) -> dict[str, Any]:
+        """Return cached or freshly queried 0-token Antigravity quota from `agy usage`."""
+        return self.ag_quota.get(agy_bin=self.feishu.config.agy_bin, refresh=refresh)
 
     def start_speedtest(self, mode: str = "lite", tag: str = "自动") -> tuple[bool, str]:
         proxy_url = None

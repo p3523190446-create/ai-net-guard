@@ -260,6 +260,10 @@ def create_app(config: AppConfig | None = None, start_monitor: bool = True) -> F
     async def api_antigravity_diagnose() -> dict[str, Any]:
         return await monitor.diagnose_antigravity()
 
+    @app.get("/api/antigravity/quota")
+    async def api_antigravity_quota(refresh: bool = Query(default=False)) -> dict[str, Any]:
+        return await asyncio.to_thread(monitor.get_antigravity_quota, refresh)
+
     @app.post("/api/antigravity/flush-connections")
     async def api_antigravity_flush_connections(
         req: Annotated[FlushConnectionsRequest | None, Body()] = None,

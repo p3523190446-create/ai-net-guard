@@ -778,6 +778,23 @@
         </details>
       </div>
 
+      <div class="panel" id="ag-quota-panel" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:13px 18px;">
+        <div style="min-width:240px;flex:1;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:14px;">📊 Antigravity 实时额度（0 Token）</strong>
+            <span class="badge info" id="ag-quota-badge">读取中...</span>
+            <span class="pipe-metric" id="ag-quota-gemini" style="margin-bottom:0;">Gemini 周 -- · 5h --</span>
+            <span class="pipe-metric" id="ag-quota-claude" style="margin-bottom:0;">Claude/GPT 周 -- · 5h --</span>
+          </div>
+          <div class="muted" id="ag-quota-meta" style="font-size:12px;margin-top:6px;">
+            通过本机 agy usage 直接读取，不消耗任何对话 Token
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button class="btn sm" id="btn-ag-quota-refresh" onclick="loadAntigravityQuota(true)">🔄 刷新额度</button>
+        </div>
+      </div>
+
       <div class="grid-2">
         <div class="panel">
           <h2>
@@ -785,7 +802,7 @@
             <span class="badge info" id="feishu-badge">待配置</span>
           </h2>
           <p class="muted" style="font-size:12.5px;margin-top:0;">
-            采用国内飞书 WebSocket 长连接，无需公网 IP。快捷指令（<code>状态 / 外出开启 / 外出关闭 / 熄屏 / 切节点 / 发文件 路径</code>）0 Token 秒回；直接发自然语言走只读查找，加 <code>深度:</code> 切强模型，加 <code>cli:</code> / <code>新分析:</code> 新开独立对话调用本机 CLI 诊断（禁删改），加 <code>执行:</code> / <code>新执行:</code> 授权运行任务（需绑定白名单）。
+            采用国内飞书 WebSocket 长连接，无需公网 IP。快捷指令（<code>状态 / 额度 / 外出开启 / 外出关闭 / 熄屏 / 切节点 / 发文件 路径</code>）0 Token 秒回；直接发自然语言走只读查找，加 <code>深度:</code> 切强模型，加 <code>cli:</code> / <code>新分析:</code> 新开独立对话调用本机 CLI 诊断（禁删改），加 <code>执行:</code> / <code>新执行:</code> 授权运行任务（需绑定白名单）。
           </p>
           <div class="form-grid" style="margin-top:10px;">
             <div class="field">
@@ -847,6 +864,7 @@
           <h2><span>🧪 本地模拟手机飞书指令测试</span></h2>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
             <button class="btn sm" onclick="testFeishuCmd('状态')">状态</button>
+            <button class="btn sm" onclick="testFeishuCmd('额度')">查额度</button>
             <button class="btn sm" onclick="testFeishuCmd('外出开启')">外出开启</button>
             <button class="btn sm" onclick="testFeishuCmd('切节点')">切节点</button>
             <button class="btn sm" onclick="testFeishuCmd('帮助')">帮助</button>
@@ -980,7 +998,7 @@
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
       document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
       try { localStorage.setItem('ai_net_guard_tab', name); } catch (_) {}
-      if (name === 'guard') loadOuting();
+      if (name === 'guard') { loadOuting(); loadAntigravityQuota(false); }
       if (name === 'clash') { loadClashProfiles(); loadAllProxies(); }
     }
 
@@ -1596,6 +1614,105 @@
         renderOuting(await res.json());
       } catch (e) {
         showToast('读取外出托管状态失败：' + e.message);
+      }
+    }
+
+    function _fmtQuotaPct(slot) {
+      if (!slot || slot.remaining_pct === null || slot.remaining_pct === undefined) return '--';
+      return `${slot.remaining_pct}%`;
+    }
+
+    function _fmtQuotaTip(label, group) {
+      const w = group?.weekly;
+      const f = group?.five_hour;
+      const parts = [];
+      if (w) parts.push(`${label} 周剩余 ${w.remaining_pct}%${w.reset_display ? '（重置 ' + w.reset_display + '）' : ''}`);
+      if (f) parts.push(`5h 剩余 ${f.remaining_pct}%${f.reset_display ? '（重置 ' + f.reset_display + '）' : ''}`);
+      return parts.join(' · ') || `${label} 暂无数据`;
+    }
+
+    function renderAntigravityQuota(q) {
+      const badge = document.getElementById('ag-quota-badge');
+      const gEl = document.getElementById('ag-quota-gemini');
+      const cEl = document.getElementById('ag-quota-claude');
+      const meta = document.getElementById('ag-quota-meta');
+      if (!badge || !gEl || !cEl || !meta || !q) return;
+
+      if (!q.ok) {
+        const statusMap = {
+          missing_bin: ['info', '未检测到 agy'],
+          timeout: ['warn', '查询超时'],
+          command_error: ['warn', 'CLI 异常'],
+          parse_error: ['warn', '未解析到额度'],
+          network_error: ['warn', '请求失败']
+        };
+        const [cls, label] = statusMap[q.status] || ['warn', '查询失败'];
+        badge.className = `badge ${cls}`;
+        badge.textContent = label;
+        gEl.textContent = 'Gemini 周 -- · 5h --';
+        cEl.textContent = 'Claude/GPT 周 -- · 5h --';
+        gEl.title = '';
+        cEl.title = '';
+        meta.textContent = q.error || '未能读取 Antigravity 额度，请确认 agy 已登录且网络正常';
+        return;
+      }
+
+      const minPct = typeof q.min_remaining_pct === 'number' ? q.min_remaining_pct : null;
+      if (minPct !== null && minPct < 10) {
+        badge.className = 'badge fail';
+        badge.textContent = `额度告急 (${minPct}%)`;
+      } else if (minPct !== null && minPct < 30) {
+        badge.className = 'badge warn';
+        badge.textContent = `额度偏低 (${minPct}%)`;
+      } else {
+        badge.className = 'badge ok';
+        badge.textContent = minPct !== null ? `额度充裕 (最低 ${minPct}%)` : '读取正常';
+      }
+
+      const g = q.gemini || {};
+      const c = q.claude_gpt || {};
+      gEl.textContent = `Gemini 周 ${_fmtQuotaPct(g.weekly)} · 5h ${_fmtQuotaPct(g.five_hour)}`;
+      cEl.textContent = `Claude/GPT 周 ${_fmtQuotaPct(c.weekly)} · 5h ${_fmtQuotaPct(c.five_hour)}`;
+      gEl.title = _fmtQuotaTip('Gemini', g);
+      cEl.title = _fmtQuotaTip('Claude/GPT', c);
+
+      const resetParts = [];
+      if (g.five_hour?.reset_display) resetParts.push(`Gemini 5h重置 ${g.five_hour.reset_display}`);
+      if (g.weekly?.reset_display) resetParts.push(`Gemini 周重置 ${g.weekly.reset_display}`);
+      if (c.five_hour?.reset_display) resetParts.push(`Claude 5h重置 ${c.five_hour.reset_display}`);
+      if (q.checked_at) resetParts.push(`更新 ${q.checked_at}${q.cached ? '（缓存）' : ''}`);
+      meta.textContent = resetParts.join(' · ') || '通过本机 agy usage 直接读取（0 Token）';
+    }
+
+    async function loadAntigravityQuota(forceRefresh) {
+      const btn = document.getElementById('btn-ag-quota-refresh');
+      if (forceRefresh && btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ 查询中...';
+      }
+      try {
+        const url = forceRefresh ? '/api/antigravity/quota?refresh=1' : '/api/antigravity/quota';
+        const res = await fetch(url);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        renderAntigravityQuota(data);
+        if (forceRefresh) {
+          showToast(data.ok ? '✅ Antigravity 额度已刷新（0 Token）' : (data.error || '额度查询失败'));
+        }
+      } catch (e) {
+        renderAntigravityQuota({
+          ok: false,
+          status: 'network_error',
+          error: '读取 Antigravity 额度失败：' + (e?.message || '网络异常')
+        });
+        if (forceRefresh) showToast('读取 Antigravity 额度失败：' + (e?.message || '网络异常'));
+      } finally {
+        if (forceRefresh && btn) {
+          btn.disabled = false;
+          btn.textContent = '🔄 刷新额度';
+        }
       }
     }
 
@@ -2378,10 +2495,13 @@
       refresh();
       setInterval(() => {
         refresh();
+      }, 15000);
+      setInterval(() => {
         if (document.getElementById('tab-guard')?.classList.contains('active')) {
           loadOuting();
+          loadAntigravityQuota(false);
         }
-      }, 15000);
+      }, 20000);
     })();
   </script>
 </body>
