@@ -257,10 +257,8 @@
       </div>
       <div class="actions">
         <button id="btn-check" class="btn primary" onclick="runCheck()">🔍 全面体检</button>
-        <button id="btn-flush" class="btn" onclick="flushConnections()">🧹 清残留连接</button>
-        <button id="btn-heal" class="btn" onclick="runHeal()">⚡ 一键切最优 AI 节点</button>
-        <button id="btn-manual-lock" class="btn" onclick="toggleManualLock()">🔓 自动托管</button>
-        <button id="btn-auto" class="btn" onclick="toggleAutoHeal()">自动自愈：--</button>
+        <button id="btn-heal" class="btn" onclick="runHeal()">⚡ 一键切最优</button>
+        <button id="btn-auto" class="btn" onclick="toggleAutoSwitch()">🤖 自动换线：--</button>
         <button id="btn-guard-power" class="btn danger" onclick="toggleGuardPower()">⏹ 停止整体运行</button>
       </div>
     </div>
@@ -296,7 +294,10 @@
             宽容高阈值静默恢复：7 分钟内 ≥ 4 次断流才自动切 Clash Verge 最优节点（不弹窗打扰）
           </div>
         </div>
-        <button class="btn sm primary" id="btn-ag-recover" onclick="triggerAntigravityRecover()">⚡ 立即帮 Antigravity 换节点</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button class="btn sm" onclick="flushConnections()">🧹 清残留连接</button>
+          <button class="btn sm primary" id="btn-ag-recover" onclick="triggerAntigravityRecover()">⚡ 立即帮 Antigravity 换节点</button>
+        </div>
       </div>
       <div class="grid-2">
         <div class="panel">
@@ -507,10 +508,11 @@
             <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span>🛡️ 防封控频率安全锁</span>
               <span id="anti-ban-badge" class="badge ok">已开启保护</span>
-              <span id="manual-lock-badge" class="badge info" style="display:none;">🔒 人工接管锁定中</span>
+              <span id="manual-lock-badge" class="badge info" style="display:none;">🔒 手动锁定（不自动换线）</span>
             </span>
             <span style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="btn sm primary" id="btn-unlock-antiban" onclick="resetAntiBan()" style="display:none;">🔓 一键解锁防封控锁</button>
+              <button class="btn sm" onclick="flushConnections()">🧹 清残留连接</button>
               <button class="btn sm" onclick="resetAntiBan()">重置今日计数</button>
               <button class="btn sm" onclick="clearQuarantine(true)">清空 CN/隔离缓存</button>
               <button class="btn sm" onclick="reloadMihomo()">🔄 热重载 Clash 配置</button>
@@ -536,8 +538,8 @@
             严格白名单模式（自动自愈只切白名单内节点）
           </label>
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-            <input id="cfg-manual-lock" type="checkbox" style="flex:0;min-width:auto;" onchange="setManualLock(this.checked)" />
-            🔒 人工接管锁定（巡检照常，但禁止自动切节点）
+            <input id="cfg-manual-lock" type="checkbox" style="flex:0;min-width:auto;" onchange="setAutoSwitch(!this.checked)" />
+            🔒 手动锁定模式（只巡检监控，禁止自动换线）
           </label>
         </div>
       </div>
@@ -1239,14 +1241,13 @@
         document.getElementById('overall-summary').textContent = r.summary;
       }
       document.getElementById('last-check-time').textContent = `更新时间：${r.timestamp}`;
-      document.getElementById('btn-auto').textContent = `自动自愈：${data.config.auto_heal ? '已开启' : '已关闭'}`;
-      const ml = !!data.config.manual_lock;
-      const mlBtn = document.getElementById('btn-manual-lock');
-      if (mlBtn) mlBtn.textContent = ml ? '🔒 人工锁定中' : '🔓 自动托管';
+      const autoOn = !!data.config.auto_heal && !data.config.manual_lock;
+      const autoBtn = document.getElementById('btn-auto');
+      if (autoBtn) autoBtn.textContent = autoOn ? '🤖 自动换线：开' : '🔒 手动锁定';
       const mlBadge = document.getElementById('manual-lock-badge');
-      if (mlBadge) mlBadge.style.display = ml ? 'inline-flex' : 'none';
+      if (mlBadge) mlBadge.style.display = autoOn ? 'none' : 'inline-flex';
       const mlChk = document.getElementById('cfg-manual-lock');
-      if (mlChk) mlChk.checked = ml;
+      if (mlChk) mlChk.checked = !autoOn;
       const swlChk = document.getElementById('cfg-strict-wl');
       if (swlChk) swlChk.checked = !!data.config.strict_whitelist;
       if (Array.isArray(data.allowed_nodes)) draftWhitelist = [...data.allowed_nodes];
@@ -1336,9 +1337,9 @@
       const abQuota = document.getElementById('anti-ban-quota');
       const unlockBtn = document.getElementById('btn-unlock-antiban');
       if (abBadge && abQuota) {
-        if (!data.config.auto_heal) {
+        if (!data.config.auto_heal || data.config.manual_lock) {
           abBadge.className = 'badge info';
-          abBadge.textContent = '当前为纯手动模式';
+          abBadge.textContent = '当前为手动锁定模式';
         } else if (ab.allowed === false) {
           abBadge.className = 'badge warn';
           abBadge.textContent = '频率锁生效中（暂停自动切）';
@@ -1424,19 +1425,24 @@
         if (data.snapshot) render(data.snapshot);
         showToast(data.result?.message || '已执行自愈');
       } finally {
-        btn.disabled = false; btn.textContent = '⚡ 一键切最优 AI 节点';
+        btn.disabled = false; btn.textContent = '⚡ 一键切最优';
       }
     }
 
-    async function toggleAutoHeal() {
+    async function toggleAutoSwitch() {
       if (!currentState) return;
-      const next = !currentState.config.auto_heal;
+      const autoOn = !!currentState.config.auto_heal && !currentState.config.manual_lock;
+      return setAutoSwitch(!autoOn);
+    }
+
+    async function setAutoSwitch(enabled) {
+      const on = !!enabled;
       const res = await fetch('/api/config', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ auto_heal: next })
+        body: JSON.stringify({ auto_heal: on, manual_lock: !on })
       });
       render(await res.json());
-      showToast(next ? '✅ 已开启断网自动切节点自愈' : '已暂停自动切换');
+      showToast(on ? '🤖 已开启自动换线（断网/断流达阈值自动切最优节点）' : '🔒 已切换为手动锁定（保留巡检，禁止自动换线）');
     }
 
     async function saveConfig() {
@@ -2009,17 +2015,11 @@
     }
 
     async function toggleManualLock() {
-      if (!currentState) return;
-      return setManualLock(!currentState.config.manual_lock);
+      return toggleAutoSwitch();
     }
 
     async function setManualLock(locked) {
-      const res = await fetch('/api/config', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ manual_lock: !!locked })
-      });
-      render(await res.json());
-      showToast(locked ? '🔒 已开启人工接管锁定（禁止自动切节点）' : '🔓 已恢复自动托管');
+      return setAutoSwitch(!locked);
     }
 
     async function toggleStrictWhitelist(strict) {
