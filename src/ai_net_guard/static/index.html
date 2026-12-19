@@ -188,6 +188,8 @@
     @media (max-width: 560px) { .export-grid { grid-template-columns: 1fr; } }
     .export-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 13px; display: flex; flex-direction: column; gap: 8px; }
     .backup-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-bottom: 1px dashed #1f2b40; font-size: 12px; flex-wrap: wrap; }
+    .paused-banner { display: none; background: linear-gradient(135deg, rgba(245,158,11,.16), rgba(239,68,68,.12)); border: 1px solid rgba(245,158,11,.5); border-radius: 14px; padding: 14px 18px; margin-bottom: 14px; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+    .paused-banner.show { display: flex; }
     .chart-box { width: 100%; height: 155px; background: var(--panel-3); border: 1px solid var(--border); border-radius: 12px; padding: 8px; }
     .event-list { max-height: 240px; overflow-y: auto; font-size: 12px; }
     .event-item { display: flex; gap: 8px; align-items: baseline; padding: 7px 0; border-bottom: 1px dashed #1f2b40; }
@@ -259,7 +261,16 @@
         <button id="btn-heal" class="btn" onclick="runHeal()">⚡ 一键切最优 AI 节点</button>
         <button id="btn-manual-lock" class="btn" onclick="toggleManualLock()">🔓 自动托管</button>
         <button id="btn-auto" class="btn" onclick="toggleAutoHeal()">自动自愈：--</button>
+        <button id="btn-guard-power" class="btn danger" onclick="toggleGuardPower()">⏹ 停止整体运行</button>
       </div>
+    </div>
+
+    <div id="guard-paused-banner" class="paused-banner">
+      <div style="flex:1;min-width:240px;">
+        <div style="font-size:14px;font-weight:700;color:#fcd34d;margin-bottom:4px;">⏸️ AI 保安已整体停止运行（安全让路模式）</div>
+        <div style="font-size:12.5px;color:#fde68a;">后台巡检、自动自愈与 Antigravity 看门狗已全部停摆；若已释放代理，现在可放心打开「阿里加速」等备用客户端。切回前请先断开并退出备用客户端，再点右侧一键恢复。</div>
+      </div>
+      <button class="btn primary" onclick="resumeGuard(true)">▶️ 一键恢复 AI 保安与 Clash 运行</button>
     </div>
 
     <div class="tabs" role="tablist">
@@ -503,6 +514,7 @@
               <button class="btn sm" onclick="resetAntiBan()">重置今日计数</button>
               <button class="btn sm" onclick="clearQuarantine(true)">清空 CN/隔离缓存</button>
               <button class="btn sm" onclick="reloadMihomo()">🔄 热重载 Clash 配置</button>
+              <button class="btn sm danger" onclick="pauseGuard(false)">仅暂停巡检（保留 Clash）</button>
             </span>
           </div>
           <div class="finding-detail" id="anti-ban-stats">网速变慢绝不切、本机断网不瞎切、单点闪断不切，仅彻底不可用连续达阈值才切。</div>
@@ -1204,9 +1216,28 @@
       if (!r) return;
 
       const badge = document.getElementById('overall-badge');
-      badge.className = `badge ${r.overall_status}`;
-      badge.textContent = statusText(r.overall_status);
-      document.getElementById('overall-summary').textContent = r.summary;
+      const isPaused = !!data.guard_paused;
+      const pBanner = document.getElementById('guard-paused-banner');
+      const pBtn = document.getElementById('btn-guard-power');
+      if (pBanner) pBanner.classList.toggle('show', isPaused);
+      if (pBtn) {
+        if (isPaused) {
+          pBtn.className = 'btn primary';
+          pBtn.textContent = '▶️ 恢复 AI 保安运行';
+        } else {
+          pBtn.className = 'btn danger';
+          pBtn.textContent = '⏹ 停止整体运行';
+        }
+      }
+      if (isPaused) {
+        badge.className = 'badge warn';
+        badge.textContent = '⏸️ 已暂停让路';
+        document.getElementById('overall-summary').textContent = '已停止整体守护并释放代理环境，可安全使用「阿里加速」等备用客户端。';
+      } else {
+        badge.className = `badge ${r.overall_status}`;
+        badge.textContent = statusText(r.overall_status);
+        document.getElementById('overall-summary').textContent = r.summary;
+      }
       document.getElementById('last-check-time').textContent = `更新时间：${r.timestamp}`;
       document.getElementById('btn-auto').textContent = `自动自愈：${data.config.auto_heal ? '已开启' : '已关闭'}`;
       const ml = !!data.config.manual_lock;
@@ -1928,6 +1959,53 @@
       const data = await res.json();
       if (data.snapshot) render(data.snapshot);
       showToast(data.result?.message || '已清理残留连接');
+    }
+
+    async function toggleGuardPower() {
+      if (currentState && currentState.guard_paused) {
+        return resumeGuard(true);
+      }
+      const ok = window.confirm(
+        '确认停止 AI 保安整体运行吗？\n\n将执行：\n1. 暂停后台巡检、自动自愈与 Antigravity 看门狗\n2. 关闭 macOS 系统代理并清空代理环境变量\n3. 静默退出 Clash Verge\n\n之后可放心打开「阿里加速」等备用客户端；本网页会继续保留，随时可一键恢复。'
+      );
+      if (!ok) return;
+      return pauseGuard(true);
+    }
+
+    async function pauseGuard(stopClash) {
+      const btn = document.getElementById('btn-guard-power');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在停止...'; }
+      try {
+        const res = await fetch('/api/guard/pause', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ stop_clash: !!stopClash })
+        });
+        const data = await res.json();
+        if (data.snapshot) render(data.snapshot);
+        showToast(data.result?.message || '已停止 AI 保安');
+      } catch (e) {
+        showToast('停止失败：' + e.message);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function resumeGuard(startClash) {
+      const btn = document.getElementById('btn-guard-power');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在恢复...'; }
+      try {
+        const res = await fetch('/api/guard/resume', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ start_clash: !!startClash })
+        });
+        const data = await res.json();
+        if (data.snapshot) render(data.snapshot);
+        showToast(data.result?.message || '已恢复 AI 保安');
+      } catch (e) {
+        showToast('恢复失败：' + e.message);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     }
 
     async function toggleManualLock() {

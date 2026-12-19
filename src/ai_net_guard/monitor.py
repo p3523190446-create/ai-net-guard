@@ -7,6 +7,7 @@ import datetime
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from collections import deque
@@ -51,6 +52,125 @@ def send_macos_notification(title: str, body: str) -> None:
         )
     except OSError:
         return
+
+
+def _list_macos_network_services() -> list[str]:
+    """Return active macOS network service names via networksetup."""
+    fallback = ["Wi-Fi", "iPhone USB", "Thunderbolt Bridge"]
+    if sys.platform != "darwin":
+        return []
+    try:
+        res = subprocess.run(
+            ["networksetup", "-listallnetworkservices"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode != 0:
+            return fallback
+        services: list[str] = []
+        for idx, raw in enumerate(res.stdout.splitlines()):
+            line = raw.strip()
+            if idx == 0 and "denotes" in line.lower():
+                continue
+            if not line or line.startswith("*"):
+                continue
+            services.append(line)
+        return services or fallback
+    except (OSError, subprocess.SubprocessError):
+        return fallback
+
+
+def _set_macos_system_proxy(enabled: bool, host: str = "127.0.0.1", port: int = 7897) -> list[str]:
+    """Enable or disable macOS Web/SecureWeb/SOCKS system proxies."""
+    if sys.platform != "darwin":
+        return []
+    services = _list_macos_network_services()
+    port_str = str(port)
+    touched: list[str] = []
+    for svc in services:
+        try:
+            if enabled:
+                cmds = [
+                    ["networksetup", "-setwebproxy", svc, host, port_str],
+                    ["networksetup", "-setsecurewebproxy", svc, host, port_str],
+                    ["networksetup", "-setsocksfirewallproxy", svc, host, port_str],
+                    ["networksetup", "-setwebproxystate", svc, "on"],
+                    ["networksetup", "-setsecurewebproxystate", svc, "on"],
+                    ["networksetup", "-setsocksfirewallproxystate", svc, "on"],
+                ]
+            else:
+                cmds = [
+                    ["networksetup", "-setwebproxystate", svc, "off"],
+                    ["networksetup", "-setsecurewebproxystate", svc, "off"],
+                    ["networksetup", "-setsocksfirewallproxystate", svc, "off"],
+                ]
+            for cmd in cmds:
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+            touched.append(svc)
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return touched
+
+
+def _set_macos_launchctl_proxy_env(enabled: bool, host: str = "127.0.0.1", port: int = 7897) -> None:
+    """Restore or clear GUI launchd proxy environment variables."""
+    if sys.platform != "darwin":
+        return
+    proxy_url = f"http://{host}:{port}"
+    no_proxy = "localhost,127.0.0.1,::1,.local,.lan"
+    pairs = [
+        ("HTTP_PROXY", proxy_url),
+        ("HTTPS_PROXY", proxy_url),
+        ("http_proxy", proxy_url),
+        ("https_proxy", proxy_url),
+        ("ALL_PROXY", proxy_url),
+        ("all_proxy", proxy_url),
+        ("NO_PROXY", no_proxy),
+        ("no_proxy", no_proxy),
+        ("NODE_USE_ENV_PROXY", "1"),
+    ]
+    for key, val in pairs:
+        try:
+            cmd = ["launchctl", "setenv", key, val] if enabled else ["launchctl", "unsetenv", key]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4, check=False)
+        except (OSError, subprocess.SubprocessError):
+            continue
+
+
+def _quit_macos_clash_verge() -> bool:
+    """Silently ask Clash Verge to quit without bringing any window forward."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        subprocess.run(
+            ["osascript", "-e", 'quit app "Clash Verge"'],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=6,
+            check=False,
+        )
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _launch_macos_clash_verge_bg() -> bool:
+    """Launch Clash Verge silently in the background (never steals focus)."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        res = subprocess.run(
+            ["open", "-gja", "/Applications/Clash Verge.app"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=6,
+            check=False,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def _load_jsonl(path: Path, maxlen: int) -> list[dict[str, Any]]:
@@ -361,6 +481,7 @@ class NetworkMonitor:
             "mihomo_secret",
             "mihomo_group",
             "auto_heal",
+            "guard_paused",
             "manual_lock",
             "check_interval_sec",
             "fail_threshold",
@@ -505,6 +626,7 @@ class NetworkMonitor:
             should_heal = (
                 trigger_auto_heal
                 and self.config.auto_heal
+                and not self.config.guard_paused
                 and not self.config.manual_lock
                 and is_critical_issue
                 and self.consecutive_failures >= max(1, int(self.config.fail_threshold))
@@ -566,7 +688,13 @@ class NetworkMonitor:
                     "info",
                     f"Antigravity 检测到 CN 地理限制信号（{ag_poll['recent_cn_count']}/{self.ag_watchdog.cn_threshold} 次），持续观察暂不切节点",
                 )
-            if trigger_auto_heal and self.config.auto_heal and not self.config.manual_lock and ag_poll["should_heal"]:
+            if (
+                trigger_auto_heal
+                and self.config.auto_heal
+                and not self.config.guard_paused
+                and not self.config.manual_lock
+                and ag_poll["should_heal"]
+            ):
                 if ag_poll.get("heal_trigger") == "geo_cn" and self.latest_mihomo.current_node:
                     bad_node = self.latest_mihomo.current_node
                     if bad_node not in self.cn_blocked_nodes:
@@ -675,6 +803,9 @@ class NetworkMonitor:
 
     async def trigger_antigravity_recover(self, reason: str = "手动/外部触发") -> dict[str, Any]:
         """Explicitly switch to a healthier node on behalf of Antigravity."""
+        if self.config.guard_paused:
+            msg = "AI 保安已暂停运行（让路备用代理模式），请先点「恢复运行」"
+            return {"ok": False, "paused": True, "selected_node": None, "reason": reason, "message": msg}
         async with self._lock:
             client = self._mihomo_client()
             return await self._heal_for_antigravity(
@@ -684,6 +815,13 @@ class NetworkMonitor:
             )
 
     async def heal_now(self) -> dict[str, Any]:
+        if self.config.guard_paused:
+            return {
+                "ok": False,
+                "paused": True,
+                "selected_node": None,
+                "message": "AI 保安已暂停运行（让路备用代理模式），请先点「恢复运行」",
+            }
         async with self._lock:
             client = self._mihomo_client()
             status = await client.get_status(preferred_group=self.config.mihomo_group)
@@ -924,8 +1062,15 @@ class NetworkMonitor:
         }
 
     async def _loop(self) -> None:
-        self._add_event("info", "AI NetGuard v2.0 后台巡检服务已启动")
+        self._add_event("info", "AI NetGuard v3.0 后台巡检服务已启动")
         while not self._stop_event.is_set():
+            if self.config.guard_paused:
+                interval = max(10, int(self.config.check_interval_sec))
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
+                except TimeoutError:
+                    pass
+                continue
             try:
                 await self.check_once(trigger_auto_heal=True)
             except (OSError, RuntimeError, ValueError) as exc:
@@ -935,6 +1080,85 @@ class NetworkMonitor:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
             except TimeoutError:
                 pass
+
+    async def pause_guard(self, stop_clash: bool = True) -> dict[str, Any]:
+        """Pause all background monitoring/healing and optionally release system proxy & quit Clash Verge."""
+        async with self._lock:
+            self.config.guard_paused = True
+            self.consecutive_failures = 0
+            save_config(self.config)
+            steps = ["已暂停后台巡检、自动自愈与 Antigravity 看门狗"]
+            if stop_clash and sys.platform == "darwin":
+                _set_macos_system_proxy(enabled=False)
+                steps.append("已关闭 macOS 系统代理")
+                _set_macos_launchctl_proxy_env(enabled=False)
+                steps.append("已清空 launchctl 全局代理环境变量")
+                quit_ok = _quit_macos_clash_verge()
+                if quit_ok:
+                    client = self._mihomo_client()
+                    for _ in range(6):
+                        await asyncio.sleep(0.5)
+                        if await client.probe_endpoint(client.api_url) is None:
+                            break
+                    steps.append("已静默退出 Clash Verge")
+                else:
+                    steps.append("已尝试退出 Clash Verge")
+            msg = (
+                "已停止 AI 保安并释放 Clash / 系统代理，现在可放心打开「阿里加速」等备用客户端"
+                if stop_clash
+                else "已暂停 AI 保安后台巡检与自动切换（保留 Clash 当前运行）"
+            )
+            self._add_event("warn", f"⏸️ {msg}")
+            return {
+                "ok": True,
+                "guard_paused": True,
+                "stop_clash": stop_clash,
+                "steps": steps,
+                "message": msg,
+            }
+
+    async def resume_guard(self, start_clash: bool = True) -> dict[str, Any]:
+        """Resume monitoring/healing and optionally bring Clash Verge and system proxy back silently."""
+        async with self._lock:
+            self.config.guard_paused = False
+            self.consecutive_failures = 0
+            save_config(self.config)
+            steps = ["已恢复 AI 保安后台巡检与守护状态"]
+            mihomo_ready = False
+            if start_clash and sys.platform == "darwin":
+                client = self._mihomo_client()
+                if await client.probe_endpoint(client.api_url) is not None:
+                    mihomo_ready = True
+                    steps.append("Clash Verge 内核已在运行")
+                else:
+                    _launch_macos_clash_verge_bg()
+                    steps.append("已在后台静默启动 Clash Verge")
+                    for _ in range(24):
+                        await asyncio.sleep(0.5)
+                        if await client.resolve_api_url() is not None:
+                            mihomo_ready = True
+                            break
+                if mihomo_ready:
+                    _set_macos_system_proxy(enabled=True, host="127.0.0.1", port=7897)
+                    _set_macos_launchctl_proxy_env(enabled=True, host="127.0.0.1", port=7897)
+                    steps.append("已恢复系统代理与 launchctl 代理变量 (127.0.0.1:7897)")
+                else:
+                    steps.append("等待 Clash Verge 内核超时，请确认其已启动")
+            self._add_event("ok", "▶️ 已恢复 AI 保安整体运行")
+        await self.check_once(trigger_auto_heal=False)
+        msg = (
+            "已恢复 AI 保安与 Clash Verge 全套运行"
+            if (not start_clash or sys.platform != "darwin" or mihomo_ready)
+            else "已恢复 AI 保安，但 Clash Verge 内核仍在启动中，请稍后刷新体检"
+        )
+        return {
+            "ok": True,
+            "guard_paused": False,
+            "start_clash": start_clash,
+            "mihomo_ready": mihomo_ready,
+            "steps": steps,
+            "message": msg,
+        }
 
     def start_background(self) -> None:
         try:
@@ -1018,6 +1242,7 @@ class NetworkMonitor:
             "quarantined_families": sorted(self._active_quarantined_families()),
             "whitelist_count": len(allowed_nodes) if allowed_nodes is not None else 0,
             "allowed_nodes": load_allowed_nodes(self.config.allowed_nodes_file),
+            "guard_paused": bool(self.config.guard_paused),
             "manual_lock": bool(self.config.manual_lock),
             "speedtest": self.speedtest.status_dict(),
         }

@@ -38,6 +38,7 @@ class ConfigUpdateRequest(BaseModel):
     mihomo_secret: str | None = None
     mihomo_group: str | None = None
     auto_heal: bool | None = None
+    guard_paused: bool | None = None
     manual_lock: bool | None = None
     check_interval_sec: int | None = None
     fail_threshold: int | None = None
@@ -128,6 +129,14 @@ class OverrideUpdateRequest(BaseModel):
 class RollbackRequest(BaseModel):
     backup_id: str
     reload_mihomo: bool = True
+
+
+class GuardPauseRequest(BaseModel):
+    stop_clash: bool = True
+
+
+class GuardResumeRequest(BaseModel):
+    start_clash: bool = True
 
 
 class ProbeOneRequest(BaseModel):
@@ -325,6 +334,22 @@ def create_app(config: AppConfig | None = None, start_monitor: bool = True) -> F
     @app.post("/api/anti-ban/reset")
     async def api_anti_ban_reset() -> dict[str, Any]:
         result = monitor.reset_anti_ban()
+        return {"result": result, "snapshot": monitor.snapshot()}
+
+    @app.post("/api/guard/pause")
+    async def api_guard_pause(
+        req: Annotated[GuardPauseRequest | None, Body()] = None,
+    ) -> dict[str, Any]:
+        stop_clash = bool(req.stop_clash) if req else True
+        result = await monitor.pause_guard(stop_clash=stop_clash)
+        return {"result": result, "snapshot": monitor.snapshot()}
+
+    @app.post("/api/guard/resume")
+    async def api_guard_resume(
+        req: Annotated[GuardResumeRequest | None, Body()] = None,
+    ) -> dict[str, Any]:
+        start_clash = bool(req.start_clash) if req else True
+        result = await monitor.resume_guard(start_clash=start_clash)
         return {"result": result, "snapshot": monitor.snapshot()}
 
     @app.post("/api/quarantine/clear")

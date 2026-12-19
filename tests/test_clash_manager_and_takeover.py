@@ -322,3 +322,59 @@ def test_reload_config_safe_paths_fallback(tmp_path: Path):
         assert "path" in calls[0]["json"]
         assert calls[1]["json"]["payload"] == "mixed-port: 7897\n"
 
+
+def test_guard_pause_and_resume_endpoints_and_system_hooks(tmp_path: Path, monkeypatch):
+    cfg, _clash_dir, state_dir, override_js = _make_fake_clash_env(tmp_path)
+    monkeypatch.setenv("AI_NET_GUARD_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("AI_NET_GUARD_STATE_DIR", str(state_dir))
+
+    app = create_app(config=cfg, start_monitor=False)
+    app.state.clash_manager.override_script_path = override_js
+    client = TestClient(app)
+
+    # Pause without quitting Clash
+    rp = client.post("/api/guard/pause", json={"stop_clash": False})
+    assert rp.status_code == 200
+    assert rp.json()["result"]["guard_paused"] is True
+    assert rp.json()["snapshot"]["guard_paused"] is True
+
+    # Antigravity recover & heal_now are blocked while paused
+    rrec = client.post("/api/antigravity/recover", json={"reason": "test"})
+    assert rrec.status_code == 200
+    assert rrec.json()["result"]["ok"] is False
+    assert rrec.json()["result"]["paused"] is True
+
+    rheal = client.post("/api/heal")
+    assert rheal.status_code == 200
+    assert rheal.json()["result"]["paused"] is True
+
+    # Resume without starting Clash
+    rr = client.post("/api/guard/resume", json={"start_clash": False})
+    assert rr.status_code == 200
+    assert rr.json()["result"]["guard_paused"] is False
+    assert rr.json()["snapshot"]["guard_paused"] is False
+
+    # Verify stop_clash=True / start_clash=True invoke system helpers cleanly (mocked)
+    events: list[tuple[str, bool]] = []
+    with patch("ai_net_guard.monitor.sys.platform", "darwin"), \
+         patch("ai_net_guard.monitor._set_macos_system_proxy", side_effect=lambda enabled, **kw: events.append(("sysproxy", enabled)) or ["Wi-Fi"]), \
+         patch("ai_net_guard.monitor._set_macos_launchctl_proxy_env", side_effect=lambda enabled, **kw: events.append(("env", enabled))), \
+         patch("ai_net_guard.monitor._quit_macos_clash_verge", side_effect=lambda: events.append(("quit", True)) or True), \
+         patch("ai_net_guard.monitor._launch_macos_clash_verge_bg", side_effect=lambda: events.append(("launch", True)) or True), \
+         patch.object(MihomoClient, "probe_endpoint", new=AsyncMock(return_value=None)), \
+         patch.object(MihomoClient, "resolve_api_url", new=AsyncMock(return_value="http://127.0.0.1:9097")), \
+         patch.object(NetworkMonitor, "check_once", new=AsyncMock()):
+        p_res = asyncio.run(app.state.monitor.pause_guard(stop_clash=True))
+        assert p_res["ok"] is True
+        assert ("sysproxy", False) in events
+        assert ("env", False) in events
+        assert ("quit", True) in events
+
+        r_res = asyncio.run(app.state.monitor.resume_guard(start_clash=True))
+        assert r_res["ok"] is True
+        assert r_res["mihomo_ready"] is True
+        assert ("launch", True) in events
+        assert ("sysproxy", True) in events
+        assert ("env", True) in events
+
+

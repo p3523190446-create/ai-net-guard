@@ -72,6 +72,7 @@ class AppConfig:
     mihomo_secret: str = ""
     mihomo_group: str = "🤖 AI-稳定池"
     auto_heal: bool = True
+    guard_paused: bool = False
     manual_lock: bool = False
     check_interval_sec: int = 30
     fail_threshold: int = 5
