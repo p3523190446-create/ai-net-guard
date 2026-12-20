@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
+import http.client
 import json
 import os
 import shutil
@@ -13,15 +13,12 @@ import sys
 import time
 import webbrowser
 from pathlib import Path
-
-import httpx
-import uvicorn
+from typing import TYPE_CHECKING
 
 from .config import get_state_dir, load_config
-from .diagnostics import DiagnosticReport, run_full_diagnostics
-from .mihomo import MihomoClient
-from .server import create_app, get_override_script_path
-from .speedtest import SpeedtestManager
+
+if TYPE_CHECKING:
+    from .diagnostics import DiagnosticReport
 
 LAUNCHD_LABEL = "com.panyuanhao.ai-net-guard"
 
@@ -38,12 +35,114 @@ def _plist_path() -> Path:
     return Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
 
 
+def _start_lock_file() -> Path:
+    return get_state_dir() / "start.lock"
+
+
+def _open_stamp_file() -> Path:
+    return get_state_dir() / "open.stamp"
+
+
 def _is_dashboard_alive(port: int) -> bool:
+    conn: http.client.HTTPConnection | None = None
     try:
-        resp = httpx.get(f"http://127.0.0.1:{port}/api/override", timeout=1.5, trust_env=False)
-        return resp.status_code == 200
-    except (httpx.HTTPError, OSError):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=0.8)
+        conn.request("GET", "/api/override")
+        resp = conn.getresponse()
+        resp.read()
+        return resp.status == 200
+    except OSError:
         return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def _acquire_start_lock(stale_sec: float = 15.0) -> bool:
+    lock_path = _start_lock_file()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(str(os.getpid()))
+            return True
+        except FileExistsError:
+            try:
+                age = time.time() - lock_path.stat().st_mtime
+                if age > stale_sec:
+                    lock_path.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            return False
+    return False
+
+
+def _release_start_lock() -> None:
+    try:
+        _start_lock_file().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _focus_existing_dashboard_window() -> bool:
+    """Bring an existing visible AI NetGuard window to foreground on Windows."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        matched_hwnd: list[int] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _enum_proc(hwnd: int, _lparam: int) -> bool:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            if buf.value.startswith("AI NetGuard"):
+                matched_hwnd.append(hwnd)
+                return False
+            return True
+
+        user32.EnumWindows(_enum_proc, 0)
+        if not matched_hwnd:
+            return False
+        hwnd = matched_hwnd[0]
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def _is_open_debounced(window_sec: float = 2.0) -> bool:
+    """Return True if another dashboard window launch happened within window_sec."""
+    stamp_path = _open_stamp_file()
+    now = time.time()
+    try:
+        if stamp_path.is_file():
+            last = float(stamp_path.read_text(encoding="utf-8").strip() or "0")
+            if 0 <= (now - last) < window_sec:
+                return True
+    except (OSError, ValueError):
+        pass
+    try:
+        stamp_path.parent.mkdir(parents=True, exist_ok=True)
+        stamp_path.write_text(f"{now:.3f}", encoding="utf-8")
+    except OSError:
+        pass
+    return False
 
 
 def _print_report(report: DiagnosticReport) -> None:
@@ -103,6 +202,10 @@ def _print_report(report: DiagnosticReport) -> None:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
+    import asyncio
+
+    from .diagnostics import run_full_diagnostics
+
     cfg = load_config()
     report = asyncio.run(run_full_diagnostics(cfg.proxy_url))
     if args.json:
@@ -113,6 +216,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from .server import create_app
+
     cfg = load_config()
     port = args.port or cfg.dashboard_port
     app = create_app(config=cfg, start_monitor=True)
@@ -170,55 +277,72 @@ def cmd_start(args: argparse.Namespace) -> int:
         print(f"✅ AI NetGuard 已在运行：http://127.0.0.1:{port}")
         return 0
 
-    if sys.platform == "darwin":
-        plist = _plist_path()
-        if plist.exists() and not args.port:
-            uid = os.getuid()
-            subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist)], capture_output=True, check=False)
-            res = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist)], capture_output=True, text=True, check=False)
-            if res.returncode == 0:
-                for _ in range(15):
-                    if _is_dashboard_alive(port):
-                        print(f"✅ AI NetGuard 已通过 LaunchAgent 启动：http://127.0.0.1:{port}")
-                        return 0
-                    time.sleep(0.3)
+    if not _acquire_start_lock():
+        for _ in range(40):
+            if _is_dashboard_alive(port):
+                print(f"✅ AI NetGuard 已在运行：http://127.0.0.1:{port}")
+                return 0
+            time.sleep(0.25)
+        if not _acquire_start_lock():
+            print(f"⚠️ 服务正在启动或超时，请查看日志：{_log_file()}", file=sys.stderr)
+            return 1
 
-    log_path = _log_file()
-    log_fh = log_path.open("a", encoding="utf-8")
-    if sys.platform == "win32":
-        py_exe = Path(sys.executable)
-        pyw_exe = py_exe.with_name("pythonw.exe")
-        launch_exe = str(pyw_exe if pyw_exe.is_file() else py_exe)
-        flags = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        )
-        startupinfo = subprocess.STARTUPINFO()
-        startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
-        startupinfo.wShowWindow = 0
-        proc = subprocess.Popen(
-            [launch_exe, "-m", "ai_net_guard.cli", "serve", "--port", str(port)],
-            stdin=subprocess.DEVNULL,
-            stdout=log_fh,
-            stderr=log_fh,
-            creationflags=flags,
-            startupinfo=startupinfo,
-        )
-    else:
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "ai_net_guard.cli", "serve", "--port", str(port)],
-            stdout=log_fh,
-            stderr=log_fh,
-            start_new_session=True,
-        )
-    _pid_file().write_text(str(proc.pid), encoding="utf-8")
-    for _ in range(20):
+    try:
         if _is_dashboard_alive(port):
-            print(f"✅ AI NetGuard 后台服务已启动 (PID {proc.pid})：http://127.0.0.1:{port}")
+            print(f"✅ AI NetGuard 已在运行：http://127.0.0.1:{port}")
             return 0
-        time.sleep(0.3)
-    print(f"⚠️ 服务启动超时，请查看日志：{log_path}", file=sys.stderr)
-    return 1
+
+        if sys.platform == "darwin":
+            plist = _plist_path()
+            if plist.exists() and not args.port:
+                uid = os.getuid()
+                subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist)], capture_output=True, check=False)
+                res = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist)], capture_output=True, text=True, check=False)
+                if res.returncode == 0:
+                    for _ in range(25):
+                        if _is_dashboard_alive(port):
+                            print(f"✅ AI NetGuard 已通过 LaunchAgent 启动：http://127.0.0.1:{port}")
+                            return 0
+                        time.sleep(0.25)
+
+        log_path = _log_file()
+        log_fh = log_path.open("a", encoding="utf-8")
+        if sys.platform == "win32":
+            py_exe = Path(sys.executable)
+            pyw_exe = py_exe.with_name("pythonw.exe")
+            launch_exe = str(pyw_exe if pyw_exe.is_file() else py_exe)
+            flags = (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
+            startupinfo.wShowWindow = 0
+            proc = subprocess.Popen(
+                [launch_exe, "-m", "ai_net_guard.cli", "serve", "--port", str(port)],
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=log_fh,
+                creationflags=flags,
+                startupinfo=startupinfo,
+            )
+        else:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "ai_net_guard.cli", "serve", "--port", str(port)],
+                stdout=log_fh,
+                stderr=log_fh,
+                start_new_session=True,
+            )
+        _pid_file().write_text(str(proc.pid), encoding="utf-8")
+        for _ in range(40):
+            if _is_dashboard_alive(port):
+                print(f"✅ AI NetGuard 后台服务已启动 (PID {proc.pid})：http://127.0.0.1:{port}")
+                return 0
+            time.sleep(0.25)
+        print(f"⚠️ 服务启动超时，请查看日志：{log_path}", file=sys.stderr)
+        return 1
+    finally:
+        _release_start_lock()
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
@@ -271,6 +395,11 @@ def cmd_open(args: argparse.Namespace) -> int:
             return rc
     url = f"http://127.0.0.1:{port}"
     if sys.platform == "win32":
+        if _focus_existing_dashboard_window():
+            print("🌐 已聚焦现有面板窗口")
+            return 0
+        if _is_open_debounced():
+            return 0
         edge = _find_msedge_exe()
         if edge:
             subprocess.Popen(
@@ -288,6 +417,8 @@ def cmd_open(args: argparse.Namespace) -> int:
 
 
 async def _heal_async() -> int:
+    from .mihomo import MihomoClient
+
     cfg = load_config()
     client = MihomoClient(api_url=cfg.mihomo_api, secret=cfg.mihomo_secret)
     ok, msg, _ = await client.test_and_select_best(preferred_group=cfg.mihomo_group)
@@ -296,10 +427,17 @@ async def _heal_async() -> int:
 
 
 def cmd_heal(args: argparse.Namespace) -> int:
+    import asyncio
+
     return asyncio.run(_heal_async())
 
 
 async def _wait_healthy_async(timeout_sec: int, interval_sec: int) -> int:
+    import asyncio
+
+    from .diagnostics import run_full_diagnostics
+    from .mihomo import MihomoClient
+
     cfg = load_config()
     deadline = time.monotonic() + timeout_sec
     client = MihomoClient(api_url=cfg.mihomo_api, secret=cfg.mihomo_secret)
@@ -331,10 +469,14 @@ async def _wait_healthy_async(timeout_sec: int, interval_sec: int) -> int:
 
 
 def cmd_wait_healthy(args: argparse.Namespace) -> int:
+    import asyncio
+
     return asyncio.run(_wait_healthy_async(args.timeout, args.interval))
 
 
 def cmd_export_override(args: argparse.Namespace) -> int:
+    from .server import get_override_script_path
+
     path = get_override_script_path()
     print(path)
     return 0
@@ -342,6 +484,8 @@ def cmd_export_override(args: argparse.Namespace) -> int:
 
 def cmd_speedtest(args: argparse.Namespace) -> int:
     import threading
+
+    from .speedtest import SpeedtestManager
 
     done = threading.Event()
     result_holder: dict[str, object] = {}

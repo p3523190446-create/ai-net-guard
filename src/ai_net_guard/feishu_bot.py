@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import importlib.util
 import json
 import os
 import re
@@ -30,42 +31,90 @@ from .agy_bridge import (
 from .agy_quota import fetch_agy_quota, format_quota_for_feishu
 from .config import get_config_dir
 
-try:
-    import lark_oapi as lark
-    from lark_oapi.api.im.v1 import (
-        CreateFileRequest,
-        CreateFileRequestBody,
-        CreateMessageRequest,
-        CreateMessageRequestBody,
-        ReplyMessageRequest,
-        ReplyMessageRequestBody,
-    )
-    from lark_oapi.core.exception import (
-        AccessDeniedException,
-        AccessTokenException,
-        ClientAssertionException,
-        EventException,
-        InvalidArgsException,
-        NoAuthorizationException,
-        ObtainAccessTokenException,
-        UnmarshalException,
-    )
+LARK_SDK_AVAILABLE: bool = importlib.util.find_spec("lark_oapi") is not None
+_LARK_LOAD_LOCK = threading.Lock()
+_LARK_LOADED = False
 
-    LARK_SDK_EXCEPTIONS: tuple[type[Exception], ...] = (
-        AccessDeniedException,
-        AccessTokenException,
-        ClientAssertionException,
-        EventException,
-        InvalidArgsException,
-        NoAuthorizationException,
-        ObtainAccessTokenException,
-        UnmarshalException,
-    )
-    LARK_SDK_AVAILABLE = True
-except ImportError:  # pragma: no cover
-    lark = None  # type: ignore[assignment]
-    LARK_SDK_EXCEPTIONS = ()
-    LARK_SDK_AVAILABLE = False
+lark: Any = None
+CreateFileRequest: Any = None
+CreateFileRequestBody: Any = None
+CreateMessageRequest: Any = None
+CreateMessageRequestBody: Any = None
+ReplyMessageRequest: Any = None
+ReplyMessageRequestBody: Any = None
+LARK_SDK_EXCEPTIONS: tuple[type[Exception], ...] = ()
+
+
+def _ensure_lark_sdk() -> bool:
+    """Lazily import lark_oapi (10k+ files) only when Feishu bot actually connects or sends."""
+    global LARK_SDK_AVAILABLE, _LARK_LOADED
+    global lark, CreateFileRequest, CreateFileRequestBody
+    global CreateMessageRequest, CreateMessageRequestBody
+    global ReplyMessageRequest, ReplyMessageRequestBody
+    global LARK_SDK_EXCEPTIONS
+
+    if _LARK_LOADED:
+        return True
+    if not LARK_SDK_AVAILABLE:
+        return False
+    with _LARK_LOAD_LOCK:
+        if _LARK_LOADED:
+            return True
+        if not LARK_SDK_AVAILABLE:
+            return False
+        try:
+            import lark_oapi as _lark
+            from lark_oapi.api.im.v1 import (
+                CreateFileRequest as _CreateFileRequest,
+            )
+            from lark_oapi.api.im.v1 import (
+                CreateFileRequestBody as _CreateFileRequestBody,
+            )
+            from lark_oapi.api.im.v1 import (
+                CreateMessageRequest as _CreateMessageRequest,
+            )
+            from lark_oapi.api.im.v1 import (
+                CreateMessageRequestBody as _CreateMessageRequestBody,
+            )
+            from lark_oapi.api.im.v1 import (
+                ReplyMessageRequest as _ReplyMessageRequest,
+            )
+            from lark_oapi.api.im.v1 import (
+                ReplyMessageRequestBody as _ReplyMessageRequestBody,
+            )
+            from lark_oapi.core.exception import (
+                AccessDeniedException,
+                AccessTokenException,
+                ClientAssertionException,
+                EventException,
+                InvalidArgsException,
+                NoAuthorizationException,
+                ObtainAccessTokenException,
+                UnmarshalException,
+            )
+
+            lark = _lark
+            CreateFileRequest = _CreateFileRequest
+            CreateFileRequestBody = _CreateFileRequestBody
+            CreateMessageRequest = _CreateMessageRequest
+            CreateMessageRequestBody = _CreateMessageRequestBody
+            ReplyMessageRequest = _ReplyMessageRequest
+            ReplyMessageRequestBody = _ReplyMessageRequestBody
+            LARK_SDK_EXCEPTIONS = (
+                AccessDeniedException,
+                AccessTokenException,
+                ClientAssertionException,
+                EventException,
+                InvalidArgsException,
+                NoAuthorizationException,
+                ObtainAccessTokenException,
+                UnmarshalException,
+            )
+            _LARK_LOADED = True
+            return True
+        except ImportError:  # pragma: no cover
+            LARK_SDK_AVAILABLE = False
+            return False
 
 MENTION_PLACEHOLDER_RE = re.compile(r"@_user_\d+\s*")
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
@@ -1145,7 +1194,7 @@ class FeishuBotService:
         return True, ""
 
     def _run_worker(self) -> None:  # pragma: no cover
-        if not LARK_SDK_AVAILABLE:
+        if not _ensure_lark_sdk():
             return
         import lark_oapi.ws.client as lark_ws_client
 
@@ -1273,7 +1322,7 @@ class FeishuBotService:
             self.running = False
 
     def _build_api_client(self) -> Any:
-        if not LARK_SDK_AVAILABLE:
+        if not _ensure_lark_sdk():
             return None
         return (
             lark.Client.builder()
@@ -1283,6 +1332,8 @@ class FeishuBotService:
         )
 
     def _reply_single_text(self, client: Any, message_id: str, chunk: str) -> bool:
+        if not _ensure_lark_sdk():
+            return False
         req = (
             ReplyMessageRequest.builder()
             .message_id(message_id)
@@ -1301,6 +1352,8 @@ class FeishuBotService:
         return True
 
     def _send_single_text(self, client: Any, target_id: str, chunk: str) -> bool:
+        if not _ensure_lark_sdk():
+            return False
         receive_type = "chat_id" if target_id.startswith("oc_") else "open_id"
         req = (
             CreateMessageRequest.builder()
@@ -1360,6 +1413,8 @@ class FeishuBotService:
         return all_ok
 
     def _send_file_message(self, target_id: str, file_path: Path) -> bool:  # pragma: no cover
+        if not _ensure_lark_sdk():
+            return False
         client = self._build_api_client()
         if client is None or not target_id:
             return False

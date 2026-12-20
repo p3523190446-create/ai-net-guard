@@ -247,6 +247,8 @@ def test_cli_open_uses_msedge_or_startfile_on_win32(monkeypatch) -> None:
     args = argparse.Namespace(port=18888)
     with (
         patch("ai_net_guard.cli._is_dashboard_alive", return_value=True),
+        patch("ai_net_guard.cli._focus_existing_dashboard_window", return_value=False),
+        patch("ai_net_guard.cli._is_open_debounced", return_value=False),
         patch("ai_net_guard.cli._find_msedge_exe", return_value=r"C:\Edge\msedge.exe"),
         patch("ai_net_guard.cli.subprocess.Popen") as mock_popen,
     ):
@@ -407,3 +409,68 @@ def test_antigravity_watchdog_matches_windows_winsock_and_tls_handshake_timeout(
     assert summary["stream_retry_count"] == 2
     assert summary["error_breakdown"]["connection_reset_or_pipe"] == 1
     assert summary["error_breakdown"]["timeout"] == 1
+
+
+def test_cli_open_focuses_existing_window_without_spawning(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    args = argparse.Namespace(port=18888)
+    with (
+        patch("ai_net_guard.cli._is_dashboard_alive", return_value=True),
+        patch("ai_net_guard.cli._focus_existing_dashboard_window", return_value=True),
+        patch("ai_net_guard.cli.subprocess.Popen") as mock_popen,
+    ):
+        rc = cli.cmd_open(args)
+    assert rc == 0
+    mock_popen.assert_not_called()
+
+
+def test_cli_open_debounces_duplicate_launches(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("AI_NET_GUARD_STATE_DIR", str(tmp_path))
+    args = argparse.Namespace(port=18888)
+    with (
+        patch("ai_net_guard.cli._is_dashboard_alive", return_value=True),
+        patch("ai_net_guard.cli._focus_existing_dashboard_window", return_value=False),
+        patch("ai_net_guard.cli._find_msedge_exe", return_value=r"C:\Edge\msedge.exe"),
+        patch("ai_net_guard.cli.subprocess.Popen") as mock_popen,
+    ):
+        assert cli.cmd_open(args) == 0
+        assert cli.cmd_open(args) == 0
+    mock_popen.assert_called_once()
+
+
+def test_cli_and_feishu_bot_do_not_eagerly_import_heavy_modules() -> None:
+    import subprocess
+
+    cli_check = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, ai_net_guard.cli; "
+                "bad = [m for m in ('lark_oapi', 'fastapi', 'uvicorn', 'httpx') if m in sys.modules]; "
+                "assert not bad, f'eagerly imported: {bad}'"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert cli_check.returncode == 0, cli_check.stderr
+
+    bot_check = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, ai_net_guard.feishu_bot; "
+                "assert 'lark_oapi' not in sys.modules, 'lark_oapi eagerly imported'"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert bot_check.returncode == 0, bot_check.stderr
