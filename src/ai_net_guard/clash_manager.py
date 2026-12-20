@@ -633,7 +633,7 @@ class ClashVergeManager:
             if key in base_cfg:
                 runtime[key] = base_cfg[key]
 
-        runtime.setdefault("mode", "rule")
+        runtime["mode"] = "rule"
         runtime.setdefault("mixed-port", 7897)
         runtime.setdefault("allow-lan", False)
         runtime.setdefault("log-level", "info")
@@ -844,6 +844,18 @@ class ClashVergeManager:
         reload_mihomo: bool = True,
     ) -> dict[str, Any]:
         """Compile clash-verge.yaml, write safely (restoring on reload failure), and reload Mihomo."""
+        config_yaml_path = self._config_yaml_path()
+        if config_yaml_path.is_file():
+            try:
+                base_cfg = _read_yaml_dict(config_yaml_path)
+                if "mode" in base_cfg and str(base_cfg.get("mode") or "").strip().lower() != "rule":
+                    base_cfg["mode"] = "rule"
+                    _atomic_write_text(
+                        config_yaml_path,
+                        yaml.safe_dump(base_cfg, allow_unicode=True, sort_keys=False),
+                    )
+            except (OSError, yaml.YAMLError):
+                pass
         runtime_path = self._runtime_yaml_path()
         yaml_text, stats = self.build_runtime_clash_yaml(
             pool_nodes=pool_nodes,

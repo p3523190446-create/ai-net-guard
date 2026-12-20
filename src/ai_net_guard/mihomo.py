@@ -80,6 +80,8 @@ class MihomoStatus:
     group_nodes: list[str] | None = None
     node_items: list[dict[str, Any]] | None = None
     error: str = ""
+    mode: str = "rule"
+    global_node: str = ""
 
 
 def is_anytls_node(name: str, proxies_map: dict[str, Any] | None = None) -> bool:
@@ -298,6 +300,47 @@ class MihomoClient:
             return {}
         return {}
 
+    async def get_mode(self) -> str:
+        """Read Mihomo runtime routing mode ('rule', 'global', 'direct'); '' if unavailable."""
+        base = self.api_url.rstrip("/")
+        if not base:
+            return ""
+        try:
+            async with httpx.AsyncClient(trust_env=False, timeout=2.0) as client:
+                resp = await client.get(f"{base}/configs", headers=self._headers())
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if isinstance(data, dict):
+                        mode = str(data.get("mode") or "").strip().lower()
+                        if mode in {"rule", "global", "direct"}:
+                            return mode
+        except (httpx.HTTPError, OSError, ValueError):
+            return ""
+        return ""
+
+    async def set_mode(self, mode: str = "rule", close_connections: bool = True) -> tuple[bool, str]:
+        """Switch Mihomo runtime routing mode via PATCH /configs."""
+        target = (mode or "rule").strip().lower()
+        if target not in {"rule", "global", "direct"}:
+            return False, f"不支持的运行模式: {mode}"
+        resolved = await self.resolve_api_url()
+        if not resolved:
+            return False, "Mihomo 控制接口未连接"
+        try:
+            async with httpx.AsyncClient(trust_env=False, timeout=4.0) as client:
+                resp = await client.patch(
+                    f"{resolved}/configs",
+                    json={"mode": target},
+                    headers=self._headers(),
+                )
+                if resp.status_code in (200, 204):
+                    if close_connections:
+                        await self.close_all_connections()
+                    return True, f"已将 Clash 运行模式切换为 {target.upper()}"
+                return False, f"切换模式失败 HTTP {resp.status_code}: {resp.text}"
+        except (httpx.HTTPError, OSError) as exc:
+            return False, f"切换模式请求异常: {exc}"
+
     async def get_status(self, preferred_group: str = "🤖 AI-稳定池") -> MihomoStatus:
         resolved = await self.resolve_api_url()
         if not resolved:
@@ -315,6 +358,11 @@ class MihomoClient:
                 proxies: dict[str, Any] = resp.json().get("proxies", {})
         except (httpx.HTTPError, OSError, ValueError) as exc:
             return MihomoStatus(connected=False, api_url=resolved, error=f"读取代理组失败: {exc}")
+
+        global_meta = proxies.get("GLOBAL")
+        global_node = str(global_meta.get("now") or "") if isinstance(global_meta, dict) else ""
+        detected_mode = await self.get_mode()
+        mode = detected_mode or "rule"
 
         selectable_types = {"Selector", "Fallback", "URLTest"}
         groups = [
@@ -355,6 +403,8 @@ class MihomoClient:
             all_groups=groups,
             group_nodes=raw_nodes,
             node_items=node_items,
+            mode=mode,
+            global_node=global_node,
         )
 
     async def test_node_delay(

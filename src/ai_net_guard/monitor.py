@@ -30,6 +30,7 @@ from .config import (
 from .diagnostics import (
     PROBE_SPECS,
     DiagnosticReport,
+    Finding,
     _build_custom_specs,
     probe_single_target,
     run_full_diagnostics,
@@ -557,6 +558,73 @@ class NetworkMonitor:
             self.latest_report.probes = [res if p.key == key else p for p in self.latest_report.probes]
         return {"ok": True, "probe": asdict(res)}
 
+    def _annotate_report_with_mihomo(self, report: DiagnosticReport, mihomo_status: MihomoStatus) -> None:
+        """Surface non-rule Mihomo routing modes honestly inside DiagnosticReport."""
+        if not mihomo_status.connected:
+            return
+        mode = (mihomo_status.mode or "rule").lower()
+        if mode not in {"global", "direct"}:
+            return
+        if mode == "global":
+            group_label = mihomo_status.active_group or self.config.mihomo_group
+            title = f"Clash 当前处于 GLOBAL 全局模式（绕过规则与 [{group_label}]）"
+            detail = (
+                f"当前真实流量走 GLOBAL → [{mihomo_status.global_node or '未知节点'}]，"
+                "AI NetGuard 切换策略组不会生效，且国内站点也会绕路代理。"
+            )
+            action = "请点击「切回规则模式」或开启自动自愈让 AI NetGuard 自动拉回 RULE 规则模式。"
+        else:
+            title = "Clash 当前处于 DIRECT 直连模式（代理策略组未生效）"
+            detail = "所有请求被直接放行，海外 AI 流量无法通过代理转发。"
+            action = "请点击「切回规则模式」恢复 RULE 规则分流。"
+
+        if not any(f.title == title for f in report.findings):
+            report.findings = [f for f in report.findings if f.title != "五步全链路全部健康！"]
+            report.findings.insert(0, Finding(level="warn", title=title, detail=detail, action=action))
+        if report.overall_status == "healthy":
+            report.overall_status = "degraded"
+            report.summary = title
+
+    async def _ensure_rule_mode_before_switch(
+        self,
+        client: MihomoClient,
+        mihomo_status: MihomoStatus,
+        reason: str,
+        close_connections: bool = True,
+    ) -> tuple[bool, MihomoStatus]:
+        """Pull Mihomo back to RULE mode if drifted into GLOBAL/DIRECT (does not spend anti-ban quota)."""
+        if mihomo_status.connected and (mihomo_status.mode or "rule").lower() in {"global", "direct"}:
+            old_mode = (mihomo_status.mode or "").upper()
+            ok, msg = await client.set_mode("rule", close_connections=close_connections)
+            if ok:
+                self._add_event("ok", f"检测到 Clash 处于 {old_mode} 模式（{reason}），已自动拉回 RULE 规则模式")
+                if close_connections:
+                    self.ag_watchdog.suppress_after_flush(grace_sec=20.0)
+                refreshed = await client.get_status(preferred_group=self.config.mihomo_group)
+                return True, refreshed
+            self._add_event("warn", f"尝试将 Clash 从 {old_mode} 拉回 RULE 失败：{msg}")
+        return False, mihomo_status
+
+    async def set_mihomo_mode(self, mode: str = "rule") -> dict[str, Any]:
+        """Explicitly switch Mihomo routing mode and re-verify diagnostics."""
+        clean_mode = (mode or "rule").strip().lower()
+        async with self._lock:
+            client = self._mihomo_client()
+            ok, msg = await client.set_mode(clean_mode, close_connections=True)
+            self._add_event("ok" if ok else "warn", msg)
+            if ok:
+                self.ag_watchdog.suppress_after_flush(grace_sec=20.0)
+                self.consecutive_failures = 0
+                report = await run_full_diagnostics(
+                    self.config.proxy_url, custom_sites=self.config.custom_sites
+                )
+                mihomo_status = await client.get_status(preferred_group=self.config.mihomo_group)
+                self._annotate_report_with_mihomo(report, mihomo_status)
+                self.latest_report = report
+                self.latest_mihomo = mihomo_status
+                self._record_ip_snapshot(report)
+            return {"ok": ok, "mode": clean_mode, "message": msg}
+
     async def check_once(self, trigger_auto_heal: bool = True) -> DiagnosticReport:
         async with self._lock:
             client = self._mihomo_client()
@@ -564,6 +632,27 @@ class NetworkMonitor:
                 run_full_diagnostics(self.config.proxy_url, custom_sites=self.config.custom_sites),
                 client.get_status(preferred_group=self.config.mihomo_group),
             )
+            if (
+                mihomo_status.connected
+                and (mihomo_status.mode or "rule").lower() in {"global", "direct"}
+                and trigger_auto_heal
+                and self.config.auto_heal
+                and not self.config.guard_paused
+                and not self.config.manual_lock
+            ):
+                mode_fixed, mihomo_status = await self._ensure_rule_mode_before_switch(
+                    client,
+                    mihomo_status,
+                    reason="后台巡检防全局模式绕过",
+                    close_connections=True,
+                )
+                if mode_fixed:
+                    self.consecutive_failures = 0
+                    report = await run_full_diagnostics(
+                        self.config.proxy_url, custom_sites=self.config.custom_sites
+                    )
+                    mihomo_status = await client.get_status(preferred_group=self.config.mihomo_group)
+            self._annotate_report_with_mihomo(report, mihomo_status)
             self.latest_report = report
             self.latest_mihomo = mihomo_status
             self._record_ip_snapshot(report)
@@ -651,6 +740,9 @@ class NetworkMonitor:
                 else:
                     self._notify_with_cooldown("broken", "AI NetGuard 检测到网络故障", report.summary)
                     if mihomo_status.connected:
+                        quarantine_ttl = max(1800.0, float(self.config.heal_cooldown_sec) * 2.0)
+                        if mihomo_status.current_node:
+                            self._quarantine_current_family(mihomo_status.current_node, ttl_sec=quarantine_ttl)
                         allowed_nodes, strict_wl = self._resolve_whitelist()
                         ok, msg, best_node = await client.test_and_select_best(
                             preferred_group=mihomo_status.active_group or self.config.mihomo_group,
@@ -671,9 +763,24 @@ class NetworkMonitor:
                                 f"已切换至 {best_node}，正在复检连通性",
                             )
                             report = await run_full_diagnostics(self.config.proxy_url, custom_sites=self.config.custom_sites)
+                            self.latest_mihomo = await client.get_status(preferred_group=self.config.mihomo_group)
+                            self._annotate_report_with_mihomo(report, self.latest_mihomo)
                             self.latest_report = report
                             self._record_ip_snapshot(report)
-                            self.latest_mihomo = await client.get_status(preferred_group=self.config.mihomo_group)
+                            post_by_key = {p.key: p for p in report.probes}
+                            post_core = [post_by_key[k] for k in ("antigravity", "gemini_api", "google_204") if k in post_by_key]
+                            post_failed = sum(1 for p in post_core if not p.ok)
+                            post_min_fail = 2 if len(post_core) >= 2 else 1
+                            post_still_bad = (post_failed >= post_min_fail) or report.exit_check.restricted_region
+                            if post_still_bad:
+                                if best_node:
+                                    self._quarantine_current_family(best_node, ttl_sec=quarantine_ttl)
+                                self._add_event(
+                                    "warn",
+                                    f"自动自愈切至 [{best_node}] 后复检仍不可用，已隔离该节点家族防止反复打转",
+                                )
+                            else:
+                                self._add_event("ok", f"自动自愈复检通过：[{best_node}] 链路已恢复正常")
                             self.consecutive_failures = 0
                     else:
                         self._add_event(
@@ -774,6 +881,10 @@ class NetworkMonitor:
             self.ag_watchdog.mark_healed(ok=False, message=err)
             return {"ok": False, "message": err, "selected_node": None, "reason": reason}
 
+        _, status = await self._ensure_rule_mode_before_switch(
+            client, status, reason="切线前校准规则模式", close_connections=False
+        )
+
         if status.current_node:
             self._quarantine_current_family(status.current_node, ttl_sec=900.0)
 
@@ -801,8 +912,9 @@ class NetworkMonitor:
             self.latest_report = await run_full_diagnostics(
                 self.config.proxy_url, custom_sites=self.config.custom_sites
             )
-            self._record_ip_snapshot(self.latest_report)
             self.latest_mihomo = await client.get_status(preferred_group=self.config.mihomo_group)
+            self._annotate_report_with_mihomo(self.latest_report, self.latest_mihomo)
+            self._record_ip_snapshot(self.latest_report)
         return {"ok": ok, "message": msg, "selected_node": best_node, "reason": reason}
 
     async def trigger_antigravity_recover(self, reason: str = "手动/外部触发") -> dict[str, Any]:
@@ -833,6 +945,10 @@ class NetworkMonitor:
                 self._add_event("warn", f"手动触发自愈失败：{status.error}")
                 return {"ok": False, "message": status.error, "selected_node": None}
 
+            _, status = await self._ensure_rule_mode_before_switch(
+                client, status, reason="切线前校准规则模式", close_connections=False
+            )
+
             allowed_nodes, strict_wl = self._resolve_whitelist()
             ok, msg, best_node = await client.test_and_select_best(
                 preferred_group=status.active_group or self.config.mihomo_group,
@@ -848,13 +964,22 @@ class NetworkMonitor:
                 self.latest_report = await run_full_diagnostics(
                     self.config.proxy_url, custom_sites=self.config.custom_sites
                 )
-                self._record_ip_snapshot(self.latest_report)
                 self.latest_mihomo = await client.get_status(preferred_group=self.config.mihomo_group)
+                self._annotate_report_with_mihomo(self.latest_report, self.latest_mihomo)
+                self._record_ip_snapshot(self.latest_report)
             return {"ok": ok, "message": msg, "selected_node": best_node}
 
     async def switch_node(self, group: str, node: str) -> dict[str, Any]:
         async with self._lock:
             client = self._mihomo_client()
+            if group != "GLOBAL":
+                cur_mode = await client.get_mode()
+                if cur_mode in {"global", "direct"}:
+                    m_ok, m_msg = await client.set_mode("rule", close_connections=False)
+                    self._add_event(
+                        "ok" if m_ok else "warn",
+                        f"手动切节点前自动拉回 RULE 模式：{m_msg}" if m_ok else f"自动拉回 RULE 模式失败：{m_msg}",
+                    )
             ok, msg = await client.switch_node(group, node, close_connections=True, sync_parents=True)
             self._add_event("ok" if ok else "warn", msg)
             if ok:
@@ -863,8 +988,9 @@ class NetworkMonitor:
                 self.latest_report = await run_full_diagnostics(
                     self.config.proxy_url, custom_sites=self.config.custom_sites
                 )
-                self._record_ip_snapshot(self.latest_report)
                 self.latest_mihomo = await client.get_status(preferred_group=group)
+                self._annotate_report_with_mihomo(self.latest_report, self.latest_mihomo)
+                self._record_ip_snapshot(self.latest_report)
             return {"ok": ok, "message": msg}
 
     async def switch_any_node(self, node: str, group: str | None = None) -> dict[str, Any]:
@@ -912,6 +1038,15 @@ class NetworkMonitor:
                 self._add_event("warn", f"人工直切失败：{err}")
                 return {"ok": False, "message": err, "group": "", "node": node}
 
+            if target_group != "GLOBAL":
+                cur_mode = await client.get_mode()
+                if cur_mode in {"global", "direct"}:
+                    m_ok, m_msg = await client.set_mode("rule", close_connections=False)
+                    self._add_event(
+                        "ok" if m_ok else "warn",
+                        f"人工直切前自动拉回 RULE 模式：{m_msg}" if m_ok else f"自动拉回 RULE 模式失败：{m_msg}",
+                    )
+
             ok, msg = await client.switch_node(target_group, node, close_connections=True, sync_parents=True)
             self._add_event("ok" if ok else "warn", f"人工直选切线：{msg}")
             if ok:
@@ -920,8 +1055,9 @@ class NetworkMonitor:
                 self.latest_report = await run_full_diagnostics(
                     self.config.proxy_url, custom_sites=self.config.custom_sites
                 )
-                self._record_ip_snapshot(self.latest_report)
                 self.latest_mihomo = await client.get_status(preferred_group=self.config.mihomo_group)
+                self._annotate_report_with_mihomo(self.latest_report, self.latest_mihomo)
+                self._record_ip_snapshot(self.latest_report)
             return {"ok": ok, "message": msg, "group": target_group, "node": node}
 
     async def test_group_delays(self, group: str | None = None) -> dict[str, Any]:
@@ -1006,7 +1142,14 @@ class NetworkMonitor:
             for c in ag_connections
         )
 
-        if not domestic_ok or not proxy_active or log_summary["oauth_error_count"] >= 3:
+        mihomo_mode = (mihomo_status.mode or "rule").lower() if mihomo_status.connected else ""
+        if mihomo_status.connected and mihomo_mode in {"global", "direct"}:
+            diagnosis_layer = "layer3_base_net_or_proxy_cfg"
+            recommended_action = (
+                f"检测到 Clash 当前处于 {mihomo_mode.upper()} 模式（绕过规则与 [{mihomo_status.active_group}]），"
+                "请立即调用 POST /api/mihomo/mode 切回 rule 模式"
+            )
+        elif not domestic_ok or not proxy_active or log_summary["oauth_error_count"] >= 3:
             diagnosis_layer = "layer3_base_net_or_proxy_cfg"
             if report.proxy_state.shadowrocket_active:
                 recommended_action = "检测到误走小火箭 (1082)，请切回 Clash Verge (7897) 并清理残留连接"
@@ -1057,6 +1200,8 @@ class NetworkMonitor:
             "current_node": current_node,
             "current_leaf_node": current_leaf,
             "current_protocol": current_protocol,
+            "mihomo_mode": mihomo_status.mode,
+            "global_node": mihomo_status.global_node,
             "exit_ip": report.exit_check.ip_1,
             "exit_country": report.exit_check.country or report.exit_check.loc,
             "quarantined_families": sorted(self._active_quarantined_families()),

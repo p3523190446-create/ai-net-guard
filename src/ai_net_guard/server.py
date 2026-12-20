@@ -98,6 +98,10 @@ class SwitchNodeRequest(BaseModel):
     node: str
 
 
+class SwitchModeRequest(BaseModel):
+    mode: str = "rule"
+
+
 class SwitchAnyNodeRequest(BaseModel):
     node: str
     group: str | None = None
@@ -228,6 +232,11 @@ def create_app(config: AppConfig | None = None, start_monitor: bool = True) -> F
     @app.post("/api/mihomo/switch")
     async def api_switch(req: SwitchNodeRequest) -> dict[str, Any]:
         result = await monitor.switch_node(req.group, req.node)
+        return {"result": result, "snapshot": monitor.snapshot()}
+
+    @app.post("/api/mihomo/mode")
+    async def api_mihomo_mode(req: SwitchModeRequest) -> dict[str, Any]:
+        result = await monitor.set_mihomo_mode(req.mode)
         return {"result": result, "snapshot": monitor.snapshot()}
 
     @app.post("/api/mihomo/test-delays")

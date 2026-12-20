@@ -1364,11 +1364,23 @@
 
       const m = data.mihomo || {};
       const mb = document.getElementById('mihomo-badge');
-      mb.className = `badge ${m.connected ? 'ok' : 'warn'}`;
-      mb.textContent = m.connected ? `已接管 (${m.version || 'Mihomo'})` : '未连接';
-      document.getElementById('mihomo-status-text').textContent = m.connected
-        ? `策略组 [${m.active_group}] 当前使用节点：${m.current_node}（共 ${(m.node_items || []).length} 个节点）`
-        : (m.error || '未检测到 Clash/Mihomo 控制端口');
+      const mStatusEl = document.getElementById('mihomo-status-text');
+      const mMode = String(m.mode || 'rule').toLowerCase();
+      if (m.connected && mMode !== 'rule') {
+        mb.className = 'badge fail';
+        mb.textContent = `模式异常: ${mMode.toUpperCase()}`;
+        const activeTarget = mMode === 'global' ? `GLOBAL → ${m.global_node || '未知节点'}` : 'DIRECT 直连';
+        mStatusEl.innerHTML = `⚠️ Clash 处于 <strong>${escapeHtml(mMode.toUpperCase())}</strong> 模式（真实流量走 ${escapeHtml(activeTarget)}，已绕过 [${escapeHtml(m.active_group || '')}]）`
+          + `<button class="btn danger" style="margin-left:8px;padding:3px 10px;font-size:12px" onclick="switchMihomoMode('rule')">一键切回规则模式</button>`;
+      } else if (m.connected) {
+        mb.className = 'badge ok';
+        mb.textContent = `已接管 (RULE · ${m.version || 'Mihomo'})`;
+        mStatusEl.textContent = `策略组 [${m.active_group}] 当前使用节点：${m.current_node}（共 ${(m.node_items || []).length} 个节点）`;
+      } else {
+        mb.className = 'badge warn';
+        mb.textContent = '未连接';
+        mStatusEl.textContent = m.error || '未检测到 Clash/Mihomo 控制端口';
+      }
 
       if (document.activeElement.id !== 'cfg-api') document.getElementById('cfg-api').value = data.config.mihomo_api || '';
       if (document.activeElement.id !== 'cfg-secret') document.getElementById('cfg-secret').value = data.config.mihomo_secret || '';
@@ -1524,6 +1536,17 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mihomo_group: g })
       });
       await runCheck();
+    }
+
+    async function switchMihomoMode(mode) {
+      showToast(`正在切换 Clash 运行模式为 ${String(mode || 'rule').toUpperCase()}...`);
+      const res = await fetch('/api/mihomo/mode', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: mode || 'rule' })
+      });
+      const data = await res.json();
+      if (data.snapshot) render(data.snapshot);
+      showToast(data.result?.message || '模式切换完成');
     }
 
     async function switchNode(group, node) {

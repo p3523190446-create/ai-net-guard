@@ -6,6 +6,7 @@
 // 4. 统一接管「天机 TIANJI / 🤖 AI / ✨ Gemini / 🎬 影音」，并置顶国内直连与海外 AI/开发规则。
 
 function main(config, profileName) {
+  config["mode"] = "rule";
   config["ipv6"] = true;
   config["tcp-concurrent"] = true;
   config["unified-delay"] = true;
