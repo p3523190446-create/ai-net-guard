@@ -474,3 +474,18 @@ def test_cli_and_feishu_bot_do_not_eagerly_import_heavy_modules() -> None:
         check=False,
     )
     assert bot_check.returncode == 0, bot_check.stderr
+
+
+def test_resolve_agy_bin_finds_localappdata_agy_exe(tmp_path: Path, monkeypatch) -> None:
+    from ai_net_guard import agy_bridge
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    agy_exe = tmp_path / "local" / "agy" / "bin" / "agy.exe"
+    agy_exe.parent.mkdir(parents=True)
+    agy_exe.write_bytes(b"")
+
+    with patch("ai_net_guard.agy_bridge.shutil.which", return_value=None):
+        found = agy_bridge.resolve_agy_bin()
+    assert found == str(agy_exe)

@@ -132,6 +132,7 @@ def resolve_agy_bin(configured_path: str = "") -> str | None:
         local_app = Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local"))
         app_data = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
         fallbacks = [
+            local_app / "agy" / "bin" / "agy.exe",
             home / ".local" / "bin" / "agy.exe",
             local_app / "Programs" / "antigravity" / "agy.exe",
             home / ".local" / "bin" / "agy.cmd",
@@ -168,6 +169,9 @@ def collect_search_dirs(extra_dirs: list[str] | None = None) -> tuple[Path, list
         app_data = os.environ.get("APPDATA")
         if app_data:
             candidates.append(Path(app_data) / "Antigravity" / "logs")
+        ai_projects = Path("D:/AI-Projects")
+        if ai_projects.is_dir():
+            candidates.append(ai_projects)
     else:
         candidates.append(home / ".local" / "state")
 
