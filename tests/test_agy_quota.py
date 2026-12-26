@@ -18,9 +18,12 @@ from fastapi.testclient import TestClient
 
 from ai_net_guard.agy_quota import (
     AgyQuotaCache,
+    append_quota_history,
+    enrich_quota_analysis,
     fetch_agy_quota,
     format_quota_for_feishu,
     format_reset_display,
+    load_quota_history,
     parse_agy_usage_output,
     strip_terminal_control,
 )
@@ -385,6 +388,7 @@ def test_format_quota_for_feishu_clean_plain_text_without_markdown() -> None:
 
 def test_api_antigravity_quota_endpoint_and_ui_badge(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AI_NET_GUARD_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("AI_NET_GUARD_STATE_DIR", str(tmp_path / "state"))
     log_file = tmp_path / "language_server.log"
     log_file.write_text("", encoding="utf-8")
 
@@ -627,3 +631,149 @@ def test_feishu_quota_refresh_collapses_spaces_and_guard_ui_poll_interval(tmp_pa
     html = html_path.read_text(encoding="utf-8")
     assert "network_error" in html
     assert "20000" in html
+
+
+def test_quota_bottleneck_five_hour_vs_weekly_and_single_sample_honesty() -> None:
+    import datetime as dt
+
+    now = dt.datetime(2026, 12, 27, 2, 43, 0, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+    raw = (
+        "Gemini Models\tWeekly Limit Remaining\t71%\t2026-12-27 06:39 CST\n"
+        "Gemini Models\tFive Hour Limit Remaining\t95%\t2026-12-27 07:37 CST\n"
+        "Claude and GPT models\tWeekly Limit Remaining\t74%\t2027-01-01 10:16 CST\n"
+        "Claude and GPT models\tFive Hour Limit Remaining\t50%\t2026-12-27 04:01 CST\n"
+    )
+    parsed = parse_agy_usage_output(raw)
+    enriched = enrich_quota_analysis(parsed, history=[], now_dt=now)
+
+    c = enriched["claude_gpt"]
+    assert c["bottleneck"]["binding_window"] == "five_hour"
+    assert c["bottleneck"]["severity"] == "warn"
+    assert "5h 窗口为主瓶颈" in c["bottleneck"]["summary"]
+    assert "采样积累中" in c["bottleneck"]["summary"]
+    assert c["five_hour"]["reset_in_sec"] == 78 * 60
+    assert c["five_hour"]["reset_in_display"] == "1h 18m"
+    assert c["five_hour"]["burn_rate_pct_per_hour"] is None
+    assert c["five_hour"]["will_cap_before_reset"] is False
+    assert c["weekly"]["reset_in_display"].startswith("5d")
+
+    g = enriched["gemini"]
+    assert g["bottleneck"]["binding_window"] == "weekly"
+    assert g["weekly"]["reset_in_display"] == "3h 56m"
+    assert g["five_hour"]["burn_rate_pct_per_hour"] is None
+
+    # Tighter 5h case (35% vs 80%)
+    tight_raw = (
+        "Claude and GPT models\tWeekly Limit Remaining\t80%\t2027-01-01 10:16 CST\n"
+        "Claude and GPT models\tFive Hour Limit Remaining\t35%\t2026-12-27 04:01 CST\n"
+    )
+    tight = enrich_quota_analysis(parse_agy_usage_output(tight_raw), history=[], now_dt=now)
+    assert tight["claude_gpt"]["bottleneck"]["binding_window"] == "five_hour"
+    assert tight["claude_gpt"]["bottleneck"]["severity"] == "warn"
+
+
+def test_quota_burn_rate_cap_warning_and_reset_jump_segmentation(tmp_path: Path) -> None:
+    import datetime as dt
+
+    tz8 = dt.timezone(dt.timedelta(hours=8))
+    now = dt.datetime(2026, 12, 27, 3, 0, 0, tzinfo=tz8)
+    now_ep = now.timestamp()
+    reset_5h = "2026-12-27 05:00 CST"  # 2h away (7200s)
+    reset_wk = "2027-01-01 10:00 CST"
+
+    # History: 30 min ago Claude 5h was 70%, now 50% -> burn rate = 40%/h -> ETA 75m < 120m -> will_cap_before_reset=True!
+    # Also include an earlier sample from a previous reset window (90 min ago at 15% before reset!)
+    history = [
+        {
+            "ts": now_ep - 5400,
+            "claude_gpt": {
+                "five_hour": {"remaining_pct": 15, "reset_at": "2026-12-27 00:00 CST"},
+                "weekly": {"remaining_pct": 80, "reset_at": reset_wk},
+            },
+            "gemini": {
+                "five_hour": {"remaining_pct": 40, "reset_at": reset_5h},
+                "weekly": {"remaining_pct": 90, "reset_at": reset_wk},
+            },
+        },
+        {
+            "ts": now_ep - 1800,
+            "claude_gpt": {
+                "five_hour": {"remaining_pct": 70, "reset_at": reset_5h},
+                "weekly": {"remaining_pct": 76, "reset_at": reset_wk},
+            },
+            "gemini": {
+                "five_hour": {"remaining_pct": 90, "reset_at": reset_5h},
+                "weekly": {"remaining_pct": 90, "reset_at": reset_wk},
+            },
+        },
+    ]
+    current_raw = (
+        f"Gemini Models\tWeekly Limit Remaining\t90%\t{reset_wk}\n"
+        f"Gemini Models\tFive Hour Limit Remaining\t90%\t{reset_5h}\n"
+        f"Claude and GPT models\tWeekly Limit Remaining\t74%\t{reset_wk}\n"
+        f"Claude and GPT models\tFive Hour Limit Remaining\t50%\t{reset_5h}\n"
+    )
+    enriched = enrich_quota_analysis(parse_agy_usage_output(current_raw), history=history, now_dt=now)
+
+    c5 = enriched["claude_gpt"]["five_hour"]
+    assert c5["burn_rate_pct_per_hour"] == 40.0
+    assert c5["eta_to_zero_sec"] == 4500
+    assert c5["eta_to_zero_display"] == "1h 15m"
+    assert c5["will_cap_before_reset"] is True
+    assert enriched["claude_gpt"]["bottleneck"]["binding_window"] == "five_hour"
+    assert "预计重置前触顶" in enriched["claude_gpt"]["bottleneck"]["summary"]
+
+    # Gemini 5h jumped from 40% -> 90% earlier (upward reset jump) and then stayed 90% -> 90% for 30m:
+    # Monotonic guard MUST cut off the 40% sample and NEVER yield a negative burn rate!
+    g5 = enriched["gemini"]["five_hour"]
+    assert g5["burn_rate_pct_per_hour"] == 0.0
+    assert g5["will_cap_before_reset"] is False
+    assert "近期无消耗" in enriched["gemini"]["bottleneck"]["summary"]
+
+    # History JSONL persistence & throttling
+    hist_file = tmp_path / "quota_history.jsonl"
+    h1 = append_quota_history(enriched, history_path=hist_file, now_epoch=now_ep, min_interval_sec=60.0)
+    assert len(h1) == 1
+    # Identical snapshot 20s later is throttled
+    h2 = append_quota_history(enriched, history_path=hist_file, now_epoch=now_ep + 20, min_interval_sec=60.0)
+    assert len(h2) == 1
+    # Snapshot 65s later is appended
+    h3 = append_quota_history(enriched, history_path=hist_file, now_epoch=now_ep + 65, min_interval_sec=60.0)
+    assert len(h3) == 2
+    assert len(load_quota_history(hist_file)) == 2
+
+    # Feishu formatting includes bottleneck + countdown + burn warning with zero Markdown syntax
+    msg = format_quota_for_feishu(enriched, machine_name="Mac")
+    assert "瓶颈：5h 窗口" in msg
+    assert "2h后重置" in msg
+    assert "40.0%/h" in msg
+    for forbidden in ("**", "`", "###", "---", "→"):
+        assert forbidden not in msg
+
+
+def test_quota_cache_peek_and_api_returns_bottleneck_fields(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_NET_GUARD_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("AI_NET_GUARD_STATE_DIR", str(tmp_path / "state"))
+
+    def fake_fetch(agy_bin: str = "", timeout_sec: float = 12.0) -> dict:
+        parsed = parse_agy_usage_output(REAL_PTY_SAMPLE)
+        return {**parsed, "status": "ok", "error": "", "checked_at": "2026-12-27 02:45:00", "duration_ms": 15}
+
+    monkeypatch.setattr("ai_net_guard.agy_quota.fetch_agy_quota", fake_fetch)
+    cache = AgyQuotaCache(ttl_sec=15.0, history_path=tmp_path / "qh.jsonl")
+    assert cache.peek() is None
+    res = cache.get()
+    assert res["ok"] is True
+    assert "bottleneck" in res["gemini"]
+    assert "bottleneck" in res["claude_gpt"]
+    for fam in ("gemini", "claude_gpt"):
+        for win in ("weekly", "five_hour"):
+            slot = res[fam][win]
+            assert "reset_in_sec" in slot
+            assert "reset_in_display" in slot
+            assert "burn_rate_pct_per_hour" in slot
+            assert "eta_to_zero_sec" in slot
+            assert "will_cap_before_reset" in slot
+    peeked = cache.peek()
+    assert peeked is not None
+    assert peeked["cached"] is True

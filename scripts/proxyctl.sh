@@ -33,10 +33,13 @@ select_group() { # group name
 
 pin_unified_chain() {
   select_group "🎯 出海总控" "🤖 AI-稳定池"
-  select_group "天机 TIANJI" "🎯 出海总控"
   select_group "🤖 AI" "🎯 出海总控"
   select_group "✨ Gemini" "🎯 出海总控"
   select_group "🎬 影音" "🎯 出海总控"
+  # Optional user-defined managed parent groups from ~/.config/ai-net-guard/config.json
+  while IFS= read -r grp; do
+    [ -n "$grp" ] && select_group "$grp" "🎯 出海总控"
+  done < <(python3 -c "import json,pathlib; p=pathlib.Path('$CFG_FILE'); gs=json.loads(p.read_text()).get('managed_parent_groups',[]) if p.exists() else []; print('\n'.join(g for g in gs if isinstance(g,str) and g.strip()))" 2>/dev/null || true)
 }
 
 probe() { # url want_code -> 0/1
@@ -147,7 +150,9 @@ headers = {"Authorization": f"Bearer {secret}"} if secret else {}
 try:
     req = urllib.request.Request("http://127.0.0.1:9097/proxies", headers=headers)
     d = json.load(urllib.request.urlopen(req, timeout=6))["proxies"]
-    for root in ("🎯 出海总控", "天机 TIANJI", "🤖 AI", "✨ Gemini", "🎬 影音"):
+    extra = json.loads(cfg.read_text()).get("managed_parent_groups", []) if cfg.exists() else []
+    roots = ["🎯 出海总控", "🤖 AI", "✨ Gemini", "🎬 影音", *[g for g in extra if isinstance(g, str) and g not in ("🎯 出海总控", "🤖 AI", "✨ Gemini", "🎬 影音")]]
+    for root in roots:
         if root not in d:
             continue
         chain, g, seen = [], root, set()

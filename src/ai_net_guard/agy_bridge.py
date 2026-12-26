@@ -829,6 +829,7 @@ class AgyRunResult:
     reply: str
     conversation_id: str = ""
     duration_sec: float = 0.0
+    session_duration_sec: float = 0.0
     status: str = ""
     error: str = ""
     files_to_send: list[Path] = field(default_factory=list)
@@ -1004,7 +1005,14 @@ async def run_agy_task(
     conv_id = str(parsed.get("conversation_id") or "")
     status = str(parsed.get("status") or "")
     response_raw = str(parsed.get("response") or "")
-    dur = float(parsed.get("duration_seconds") or elapsed)
+    # Always report actual wall-clock duration for this turn; agy `-r` returns
+    # cumulative conversation age in `duration_seconds` (potentially tens of hours).
+    try:
+        raw_session_dur = parsed.get("duration_seconds")
+        session_dur = round(float(raw_session_dur), 2) if raw_session_dur is not None else 0.0
+    except (TypeError, ValueError):
+        session_dur = 0.0
+    dur = round(elapsed, 2)
 
     if proc.returncode != 0:
         detail = _ANSI_ESCAPE_RE.sub("", response_raw or stderr_txt or stdout_txt)[-350:].strip()
@@ -1012,7 +1020,8 @@ async def run_agy_task(
             ok=False,
             reply=f"Antigravity 执行出错（退出码 {proc.returncode}）：\n{detail or '无详细输出'}",
             conversation_id=conv_id,
-            duration_sec=round(dur, 2),
+            duration_sec=dur,
+            session_duration_sec=session_dur,
             status=status or "error",
             error=detail,
         )
@@ -1030,7 +1039,8 @@ async def run_agy_task(
         ok=True,
         reply=mobile_text,
         conversation_id=conv_id,
-        duration_sec=round(dur, 2),
+        duration_sec=dur,
+        session_duration_sec=session_dur,
         status=status or "SUCCESS",
         files_to_send=files_to_send,
         file_warnings=file_warnings,

@@ -1,9 +1,9 @@
 [project]
 name = "ai-net-guard"
-version = "0.1.0"
+version = "3.1.0"
 description = "AI 网络医生与自动自愈管家：四层网络诊断、国内 AI 防断连、Mihomo/Clash Verge 自动故障转移与中文可视化监控台"
 authors = [
-    { name = "panyuanhao", email = "panyuanhao@users.noreply.github.com" }
+    { name = "AI NetGuard Contributors" }
 ]
 requires-python = ">=3.12"
 dependencies = [

@@ -10,13 +10,16 @@ $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $OverrideSrc = Join-Path $RepoRoot "clash-ai-override.js"
-$WhitelistSrc = Join-Path $RepoRoot "audits\2026-12-19-tianji-500g-unified\good_names.json"
+$CfgDir = Join-Path $env:USERPROFILE ".config\ai-net-guard"
+$WhitelistSrc = Join-Path $CfgDir "allowed_nodes.json"
 
 if (-not (Test-Path $OverrideSrc)) {
   throw "未找到 $OverrideSrc"
 }
 if (-not (Test-Path $WhitelistSrc)) {
-  throw "未找到 $WhitelistSrc"
+  New-Item -ItemType Directory -Force -Path $CfgDir | Out-Null
+  [System.IO.File]::WriteAllText($WhitelistSrc, "[]`n", (New-Object System.Text.UTF8Encoding($false)))
+  Write-Host "[INFO] 已初始化空白名单文件 -> $WhitelistSrc（可在 Web UI 中导入节点白名单）" -ForegroundColor Yellow
 }
 
 # 1. 复制最新 clash-ai-override.js 到 Windows Clash Verge Rev profiles\Script.js
@@ -32,8 +35,7 @@ if (Test-Path $ClashProfilesDir) {
   Write-Warning "未找到 Clash Verge profiles 目录：$ClashProfilesDir"
 }
 
-# 2. 更新 Windows ~/.config/ai-net-guard/config.json 的 allowed_nodes_file
-$CfgDir = Join-Path $env:USERPROFILE ".config\ai-net-guard"
+# 2. 更新 Windows ~/.config/ai-net-guard/config.json 的 allowed_nodes_file（仅当未自定义时写入默认路径）
 $CfgPath = Join-Path $CfgDir "config.json"
 if (Test-Path $CfgPath) {
   $CfgObj = Get-Content $CfgPath -Raw -Encoding UTF8 | ConvertFrom-Json

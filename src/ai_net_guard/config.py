@@ -47,24 +47,31 @@ def get_speedtest_history_path() -> Path:
     return get_state_dir() / "speedtests.json"
 
 
+def get_quota_history_path() -> Path:
+    return get_state_dir() / "quota_history.jsonl"
+
+
+DEFAULT_MANAGED_PARENTS: tuple[str, ...] = ("🤖 AI", "✨ Gemini", "🎬 影音")
+
+
+def get_effective_managed_parents(
+    configured: list[str] | tuple[str, ...] | None = None,
+) -> tuple[str, ...]:
+    """Return deduplicated managed parent proxy group names from defaults, config, and env."""
+    env_raw = os.environ.get("AI_NET_GUARD_MANAGED_GROUPS", "")
+    env_groups = [x.strip() for x in env_raw.split(",") if x.strip()] if env_raw else []
+    merged: list[str] = []
+    for source in (DEFAULT_MANAGED_PARENTS, configured or (), env_groups):
+        for item in source:
+            if isinstance(item, str):
+                clean = item.strip()
+                if clean and clean not in merged:
+                    merged.append(clean)
+    return tuple(merged)
+
+
 def _default_allowed_nodes_file() -> str:
-    project_candidate = (
-        Path(__file__).resolve().parents[2]
-        / "audits"
-        / "2026-12-19-tianji-500g-unified"
-        / "good_names.json"
-    )
-    if project_candidate.exists():
-        return str(project_candidate)
-    return str(
-        Path.home()
-        / "Workspace"
-        / "apps"
-        / "ai-net-guard"
-        / "audits"
-        / "2026-12-19-tianji-500g-unified"
-        / "good_names.json"
-    )
+    return str(get_config_dir() / "allowed_nodes.json")
 
 
 @dataclass
@@ -96,6 +103,7 @@ class AppConfig:
     ag_cn_heal_enabled: bool = True
     allowed_nodes_file: str = field(default_factory=_default_allowed_nodes_file)
     strict_whitelist: bool = True
+    managed_parent_groups: list[str] = field(default_factory=lambda: list(DEFAULT_MANAGED_PARENTS))
 
 
 def load_allowed_nodes(path_str: str) -> list[str]:

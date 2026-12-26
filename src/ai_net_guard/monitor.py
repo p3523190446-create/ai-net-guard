@@ -15,6 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .agy_quota import AgyQuotaCache
 from .antigravity_watchdog import AntigravityWatchdog
 from .config import (
@@ -245,6 +246,9 @@ class NetworkMonitor:
         self.feishu = FeishuBotService(self)
         self.ag_quota = AgyQuotaCache(ttl_sec=15.0, timeout_sec=12.0)
         self.speedtest = SpeedtestManager()
+        self._last_bg_quota_mono: float = 0.0
+        self._bg_quota_interval_sec: float = 300.0
+        self._bg_quota_task: asyncio.Task[None] | None = None
 
     @staticmethod
     def _load_cn_blocked_nodes() -> set[str]:
@@ -323,7 +327,7 @@ class NetworkMonitor:
             if r.get("date") != today_str and not (0 <= (now - float(r.get("epoch", 0))) < 3600)
         ]
         removed = len(self.auto_heal_records) - len(kept)
-        self.auto_heal_records = kept
+        self.auto_heal_records = deque(kept, maxlen=200)
         self.consecutive_failures = 0
         path = get_heal_history_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -505,8 +509,11 @@ class NetworkMonitor:
             "ag_cn_heal_enabled",
             "allowed_nodes_file",
             "strict_whitelist",
+            "managed_parent_groups",
         ):
             if field in updates and updates[field] is not None:
+                if field == "mihomo_secret" and str(updates[field]) == "" and not updates.get("clear_mihomo_secret"):
+                    continue
                 setattr(self.config, field, updates[field])
         self.ag_watchdog.update_settings(
             enabled=self.config.ag_watchdog_enabled,
@@ -518,7 +525,6 @@ class NetworkMonitor:
             cn_threshold=self.config.ag_cn_threshold,
             cn_heal_enabled=self.config.ag_cn_heal_enabled,
         )
-        self.speedtest = SpeedtestManager()
         save_config(self.config)
         self._add_event("info", "已保存监控配置")
         return self.config
@@ -542,7 +548,11 @@ class NetworkMonitor:
         return self.config.custom_sites
 
     def _mihomo_client(self) -> MihomoClient:
-        return MihomoClient(api_url=self.config.mihomo_api, secret=self.config.mihomo_secret)
+        return MihomoClient(
+            api_url=self.config.mihomo_api,
+            secret=self.config.mihomo_secret,
+            managed_parents=self.config.managed_parent_groups,
+        )
 
     async def probe_one(self, key: str) -> dict[str, Any]:
         all_specs = PROBE_SPECS + _build_custom_specs(self.config.custom_sites)
@@ -1000,10 +1010,21 @@ class NetworkMonitor:
             and bool(report.proxy_state.effective_proxy_url)
             and not report.proxy_state.shadowrocket_active
         )
-        has_heavy_upload = any(
-            "daily-cloudcode-pa.googleapis.com" in str(c.get("host") or "").lower()
-            and int(c.get("upload") or 0) >= 5 * 1024 * 1024
-            for c in ag_connections
+        media_bloat_threshold_bytes = 50 * 1024 * 1024
+        max_ag_upload_bytes = max((int(c.get("upload") or 0) for c in ag_connections), default=0)
+        max_cloudcode_upload_bytes = max(
+            (
+                int(c.get("upload") or 0)
+                for c in ag_connections
+                if "daily-cloudcode-pa.googleapis.com" in str(c.get("host") or "").lower()
+            ),
+            default=0,
+        )
+        max_ag_upload_mb = round(max_ag_upload_bytes / (1024 * 1024), 2)
+        has_heavy_upload = max_cloudcode_upload_bytes >= 5 * 1024 * 1024
+        has_media_bloat = (
+            max_cloudcode_upload_bytes >= media_bloat_threshold_bytes
+            or int(log_summary.get("stream_idle_timeout_count") or 0) > 0
         )
 
         if not domestic_ok or not proxy_active or log_summary["oauth_error_count"] >= 3:
@@ -1019,6 +1040,12 @@ class NetworkMonitor:
                     "日志近期出现多次 oauth2 token 刷新 EOF，先执行 POST /api/antigravity/flush-connections "
                     "清掉半开连接；若仍不通再调用 POST /api/antigravity/recover"
                 )
+        elif has_media_bloat:
+            diagnosis_layer = "layer4_media_bloat"
+            recommended_action = (
+                f"检测到 Antigravity 单连接上传量过大（{max_ag_upload_mb:.1f} MB）或 stream idle timeout，"
+                "属于大媒体/上下文膨胀（层 4）；请停止当前巨型媒体会话，改新开干净对话纯文本接力（勿继续死等或强行 /compact）"
+            )
         elif (
             log_summary["stream_retry_count"] > 0
             or log_summary["terminal_error_count"] > 0
@@ -1060,13 +1087,46 @@ class NetworkMonitor:
             "exit_ip": report.exit_check.ip_1,
             "exit_country": report.exit_check.country or report.exit_check.loc,
             "quarantined_families": sorted(self._active_quarantined_families()),
+            "max_ag_upload_bytes": max_ag_upload_bytes,
+            "max_ag_upload_mb": max_ag_upload_mb,
             "antigravity_connections": ag_connections,
             "log_summary": log_summary,
             "watchdog": self.ag_watchdog.status_dict(),
         }
 
+    def _maybe_alert_quota(self, quota: dict[str, Any]) -> None:
+        if not quota.get("ok"):
+            return
+        machine = self.feishu.effective_machine_name()
+        for fam, fam_label in (("gemini", "Gemini"), ("claude_gpt", "Claude/GPT")):
+            fam_data = quota.get(fam) or {}
+            for win, win_label in (("five_hour", "5h 窗口"), ("weekly", "周额度")):
+                slot = fam_data.get(win)
+                if not isinstance(slot, dict) or slot.get("remaining_pct") is None:
+                    continue
+                pct = float(slot["remaining_pct"])
+                will_cap = bool(slot.get("will_cap_before_reset"))
+                eta_sec = slot.get("eta_to_zero_sec")
+                urgent_cap = will_cap and eta_sec is not None and int(eta_sec) <= 1800
+                if pct <= 15.0 or urgent_cap:
+                    reset_in = slot.get("reset_in_display") or "--"
+                    eta_disp = slot.get("eta_to_zero_display") or ""
+                    rate = slot.get("burn_rate_pct_per_hour")
+                    detail = f"剩余 {slot['remaining_pct']}%，距重置 {reset_in}"
+                    if urgent_cap and rate:
+                        detail += f"，当前燃速 {rate:.1f}%/h 约 {eta_disp} 耗尽（预计重置前触顶）"
+                    msg = f"【{machine} 额度预警】{fam_label} {win_label}告急：{detail}"
+                    self.feishu.send_alert(f"quota_{fam}_{win}", msg, cooldown_sec=3600)
+
+    async def _refresh_quota_background(self) -> None:
+        try:
+            quota = await asyncio.to_thread(self.get_antigravity_quota, False)
+            self._maybe_alert_quota(quota)
+        except (OSError, RuntimeError, ValueError):
+            return
+
     async def _loop(self) -> None:
-        self._add_event("info", "AI NetGuard v3.0 后台巡检服务已启动")
+        self._add_event("info", f"AI NetGuard v{__version__} 后台巡检服务已启动")
         while not self._stop_event.is_set():
             if self.config.guard_paused:
                 interval = max(10, int(self.config.check_interval_sec))
@@ -1079,6 +1139,14 @@ class NetworkMonitor:
                 await self.check_once(trigger_auto_heal=True)
             except (OSError, RuntimeError, ValueError) as exc:
                 self._add_event("warn", f"巡检过程异常：{exc}")
+            now_m = time.monotonic()
+            if (
+                not self.config.guard_paused
+                and (self._last_bg_quota_mono == 0.0 or (now_m - self._last_bg_quota_mono) >= self._bg_quota_interval_sec)
+                and (self._bg_quota_task is None or self._bg_quota_task.done())
+            ):
+                self._last_bg_quota_mono = now_m
+                self._bg_quota_task = asyncio.create_task(self._refresh_quota_background())
             interval = max(10, int(self.config.check_interval_sec))
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
@@ -1108,7 +1176,7 @@ class NetworkMonitor:
                 else:
                     steps.append("已尝试退出 Clash Verge")
             msg = (
-                "已停止 AI 保安并释放 Clash / 系统代理，现在可放心打开「阿里加速」等备用客户端"
+                "已停止 AI 保安并释放 Clash / 系统代理，现在可放心打开其他代理或加速客户端"
                 if stop_clash
                 else "已暂停 AI 保安后台巡检与自动切换（保留 Clash 当前运行）"
             )
@@ -1177,13 +1245,15 @@ class NetworkMonitor:
     async def stop_background(self) -> None:
         self.feishu.stop()
         self._stop_event.set()
-        if self._task is not None:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-            self._task = None
+        for task in (self._task, self._bg_quota_task):
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self._task = None
+        self._bg_quota_task = None
 
     async def get_outing_status(self) -> dict[str, Any]:
         """Return outing keep-awake state, hardware power telemetry, and Feishu bridge state."""
@@ -1235,8 +1305,13 @@ class NetworkMonitor:
 
     def snapshot(self) -> dict[str, Any]:
         allowed_nodes, _ = self._resolve_whitelist()
+        cfg_dict = asdict(self.config)
+        has_secret = bool((self.config.mihomo_secret or "").strip())
+        cfg_dict["mihomo_secret"] = ""
+        cfg_dict["has_mihomo_secret"] = has_secret
         return {
-            "config": asdict(self.config),
+            "version": __version__,
+            "config": cfg_dict,
             "report": self.latest_report.to_dict() if self.latest_report else None,
             "mihomo": asdict(self.latest_mihomo),
             "history": list(self.history),
@@ -1245,6 +1320,7 @@ class NetworkMonitor:
             "custom_sites": list(self.config.custom_sites),
             "consecutive_failures": self.consecutive_failures,
             "antigravity_watchdog": self.ag_watchdog.status_dict(),
+            "antigravity_quota": self.ag_quota.peek(),
             "anti_ban": self.get_anti_ban_status(),
             "cn_blocked_nodes": sorted(self.cn_blocked_nodes),
             "quarantined_families": sorted(self._active_quarantined_families()),

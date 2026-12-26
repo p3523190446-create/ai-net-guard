@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -18,7 +19,16 @@ from urllib.parse import urlparse
 import httpx
 import yaml
 
-from .config import AppConfig, get_state_dir, load_allowed_nodes, save_allowed_nodes
+from . import __version__
+from .config import (
+    DEFAULT_MANAGED_PARENTS,
+    AppConfig,
+    get_effective_managed_parents,
+    get_state_dir,
+    load_allowed_nodes,
+    save_allowed_nodes,
+    save_config,
+)
 from .mihomo import (
     HOME_RE,
     HY2_RE,
@@ -42,7 +52,7 @@ MAIN_GROUP = "🎯 出海总控"
 STABLE_GROUP = "🤖 AI-稳定池"
 EMERGENCY_GROUP = "🛟 全量应急（人工直选）"
 BLOCKED_GROUP = "🚫 不可用"
-MANAGED_PARENTS = ("天机 TIANJI", "🤖 AI", "✨ Gemini", "🎬 影音")
+MANAGED_PARENTS = DEFAULT_MANAGED_PARENTS
 
 UNIFIED_DIRECT_RULES: list[str] = [
     "DOMAIN-SUFFIX,deepseek.com,DIRECT",
@@ -111,8 +121,6 @@ UNIFIED_DIRECT_RULES: list[str] = [
     "DOMAIN-SUFFIX,weixin.qq.com,DIRECT",
     "DOMAIN-SUFFIX,wechat.com,DIRECT",
     "DOMAIN-SUFFIX,edu.cn,DIRECT",
-    "DOMAIN,sub1.tianjiyun.org,DIRECT",
-    "DOMAIN,bslvn.divinations.top,DIRECT",
     "GEOIP,LAN,DIRECT,no-resolve",
 ]
 
@@ -176,6 +184,25 @@ DEFAULT_FAKE_IP_FILTER: list[str] = [
 ]
 
 DOMAIN_CLEAN_RE = re.compile(r"^(?:DOMAIN(?:-SUFFIX|-KEYWORD)?,)?([A-Za-z0-9*._-]+)$")
+
+
+def extract_url_hostname(url: str) -> str:
+    """Extract a clean non-IP, non-localhost domain hostname from a subscription URL."""
+    clean = (url or "").strip()
+    if not clean:
+        return ""
+    parsed = urlparse(clean)
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or host in {"localhost", "local"} or "." not in host:
+        return ""
+    try:
+        ipaddress.ip_address(host)
+        return ""
+    except ValueError:
+        pass
+    if not DOMAIN_CLEAN_RE.match(host):
+        return ""
+    return host
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -420,6 +447,25 @@ class ClashVergeManager:
 
     def _merge_yaml_path(self) -> Path:
         return self.resolve_clash_dir() / "profiles" / "Merge.yaml"
+
+    def _managed_parents(self) -> tuple[str, ...]:
+        return get_effective_managed_parents(getattr(self.config, "managed_parent_groups", None))
+
+    def _subscription_direct_hosts(self, extra_urls: list[str] | None = None) -> list[str]:
+        """Collect hostnames from configured remote subscription URLs so updates stay DIRECT."""
+        hosts: list[str] = []
+        pdata = _read_yaml_dict(self._profiles_yaml_path())
+        urls: list[str] = []
+        for it in pdata.get("items") or []:
+            if isinstance(it, dict) and it.get("type") == "remote" and it.get("url"):
+                urls.append(str(it["url"]))
+        if extra_urls:
+            urls.extend(extra_urls)
+        for u in urls:
+            host = extract_url_hostname(u)
+            if host and host not in hosts:
+                hosts.append(host)
+        return hosts
 
     def _active_profile_entry(self) -> tuple[dict[str, Any], dict[str, Any] | None, Path | None]:
         pdata = _read_yaml_dict(self._profiles_yaml_path())
@@ -705,6 +751,7 @@ class ClashVergeManager:
         emergency_group = {"name": EMERGENCY_GROUP, "type": "select", "proxies": emergency_nodes}
         blocked_group = {"name": BLOCKED_GROUP, "type": "select", "proxies": bad_nodes or ["REJECT"]}
 
+        managed_parents = set(self._managed_parents())
         custom_names = {MAIN_GROUP, STABLE_GROUP, EMERGENCY_GROUP, BLOCKED_GROUP}
         existing_groups = raw_sub.get("proxy-groups") or []
         filtered_groups: list[dict[str, Any]] = []
@@ -715,7 +762,7 @@ class ClashVergeManager:
                 nxt = dict(g)
                 if isinstance(nxt.get("url"), str) and nxt["url"].startswith("http://"):
                     nxt["url"] = "https://www.gstatic.com/generate_204"
-                if nxt["name"] in MANAGED_PARENTS and isinstance(nxt.get("proxies"), list):
+                if nxt["name"] in managed_parents and isinstance(nxt.get("proxies"), list):
                     rest = [x for x in nxt["proxies"] if x not in {MAIN_GROUP, EMERGENCY_GROUP}]
                     nxt["proxies"] = [MAIN_GROUP, EMERGENCY_GROUP, *rest]
                 filtered_groups.append(nxt)
@@ -729,7 +776,12 @@ class ClashVergeManager:
         custom_proxy = normalize_domain_list(
             self.config.custom_proxy_domains if custom_proxy_domains is None else custom_proxy_domains
         )
-        direct_rules = [*UNIFIED_DIRECT_RULES, *[f"DOMAIN-SUFFIX,{d},DIRECT" for d in custom_direct]]
+        sub_direct_rules = [f"DOMAIN,{h},DIRECT" for h in self._subscription_direct_hosts()]
+        direct_rules = [
+            *UNIFIED_DIRECT_RULES,
+            *sub_direct_rules,
+            *[f"DOMAIN-SUFFIX,{d},DIRECT" for d in custom_direct],
+        ]
         proxy_rules = [*UNIFIED_PROXY_RULES, *[f"DOMAIN-SUFFIX,{d},{MAIN_GROUP}" for d in custom_proxy]]
         top_set = {*direct_rules, *proxy_rules, *CN_TAIL_RULES}
 
@@ -767,7 +819,7 @@ class ClashVergeManager:
         if not runtime.get("mixed-port") or not runtime.get("external-controller"):
             raise ValueError("编译校验失败：缺少 mixed-port 或 external-controller")
 
-        header = "# Generated by AI NetGuard v3.0 (unified 3-device ruleset)\n\n"
+        header = f"# Generated by AI NetGuard v{__version__} (unified 3-device ruleset)\n\n"
         yaml_text = header + yaml.safe_dump(runtime, allow_unicode=True, sort_keys=False)
         stats = {
             "total_proxies": len(proxies),
@@ -1037,6 +1089,13 @@ class ClashVergeManager:
             pdata["current"] = uid
         _atomic_write_text(self._profiles_yaml_path(), yaml.safe_dump(pdata, allow_unicode=True, sort_keys=False))
 
+        sub_host = extract_url_hostname(clean_url)
+        if sub_host:
+            merged_direct = normalize_domain_list([*self.config.custom_direct_domains, sub_host])
+            if merged_direct != self.config.custom_direct_domains:
+                self.config.custom_direct_domains = merged_direct
+                save_config(self.config)
+
         apply_res: dict[str, Any] = {"ok": True, "reload_ok": True, "message": "已导入订阅文件"}
         if activate:
             apply_res = await self.apply_runtime_yaml(reload_mihomo=reload_mihomo)
@@ -1048,6 +1107,7 @@ class ClashVergeManager:
             "uid": uid,
             "file": fname,
             "proxy_count": len(proxies),
+            "subscription_direct_host": sub_host,
             "userinfo": info,
             "backup_id": backup["id"],
             "message": f"已导入订阅（共 {len(proxies)} 个节点）· {apply_res.get('message', '')}",
@@ -1187,13 +1247,14 @@ class ClashVergeManager:
             "proxy-groups": [
                 {"name": MAIN_GROUP, "type": "select", "proxies": clean_names},
                 {"name": STABLE_GROUP, "type": "select", "proxies": clean_names},
-                {"name": "天机 TIANJI", "type": "select", "proxies": [MAIN_GROUP, *clean_names]},
-                {"name": "🤖 AI", "type": "select", "proxies": [MAIN_GROUP, *clean_names]},
-                {"name": "✨ Gemini", "type": "select", "proxies": [MAIN_GROUP, *clean_names]},
-                {"name": "🎬 影音", "type": "select", "proxies": [MAIN_GROUP, *clean_names]},
+                *[
+                    {"name": parent, "type": "select", "proxies": [MAIN_GROUP, *clean_names]}
+                    for parent in self._managed_parents()
+                ],
             ],
             "rules": [
                 *UNIFIED_DIRECT_RULES,
+                *[f"DOMAIN,{h},DIRECT" for h in self._subscription_direct_hosts()],
                 *[f"DOMAIN-SUFFIX,{d},DIRECT" for d in direct_list],
                 *UNIFIED_PROXY_RULES,
                 *[f"DOMAIN-SUFFIX,{d},{MAIN_GROUP}" for d in proxy_list],
@@ -1240,6 +1301,9 @@ class ClashVergeManager:
             if r.startswith("GEOIP,LAN"):
                 continue
             rule_lines.append(r)
+        if include_subscription_url:
+            for h in self._subscription_direct_hosts():
+                rule_lines.append(f"DOMAIN,{h},DIRECT")
         for d in direct_list:
             rule_lines.append(f"DOMAIN-SUFFIX,{d},DIRECT")
 
@@ -1261,13 +1325,13 @@ class ClashVergeManager:
             ]
         )
 
-        anytls_regex = r"^(🇸🇬 新加坡 · 优化|🇯🇵 东京 · (10|11|13|14|15|16|19)|🇺🇸 (圣何塞 · 07|洛杉矶 · 08)) · AnyTLS$"
-        tcp_regex = r"^(🇯🇵 东京 · (10|11|13|14|15|16|19)|🇩🇪 德国 · 01|🇹🇼 台湾 · 01|🇺🇸 (圣何塞 · 07|洛杉矶 · 08)) · TCP$"
-        blocked_regex = r"(香港|HK|Hong\s*Kong|中国|CN|澳门|MO|俄|RU|家宽|优选|新加坡 · 01|备用|剩余|流量|过期|到期|官网|升级套餐)"
+        blocked_regex = r"(香港|HK|Hong\s*Kong|中国|CN|澳门|MO|俄|RU|家宽|优选|备用|剩余|流量|过期|到期|官网|升级套餐)"
+        anytls_regex = rf"(?i)^(?!.*{blocked_regex}).*AnyTLS.*$"
+        tcp_regex = rf"(?i)^(?!.*{blocked_regex}).*(TCP|VLESS).*$"
 
         lines = [
-            "# Shadowrocket 三端统一配置（2026-12-19 天机 500GB 版 · 零自动切换）",
-            "# 已剔除：全部家宽、⚡ 优选 🇯🇵 · 01..10、新加坡 · 01、香港/CN/MO/RU 及备用死节点",
+            "# Shadowrocket 三端统一配置（AI NetGuard 通用版 · 零自动切换）",
+            "# 已剔除：香港/CN/MO/RU 受限区、家宽、优选、备用及公告提示节点",
             "[General]",
             "bypass-system = true",
             "skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local, e.crashlytics.com, captive.apple.com",

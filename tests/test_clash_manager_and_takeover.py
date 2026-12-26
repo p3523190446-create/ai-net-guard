@@ -65,10 +65,10 @@ def _make_fake_clash_env(tmp_path: Path) -> tuple[AppConfig, Path, Path, Path]:
             {"name": "⚡ 优选 🇯🇵 · 07", "type": "vless", "server": "opt7.example.com", "port": 443},
         ],
         "proxy-groups": [
-            {"name": "天机 TIANJI", "type": "select", "proxies": ["🇸🇬 新加坡 · 优化 · AnyTLS"]},
+            {"name": "🌐 节点选择", "type": "select", "proxies": ["🇸🇬 新加坡 · 优化 · AnyTLS"]},
             {"name": "🤖 AI", "type": "select", "proxies": ["🇸🇬 新加坡 · 优化 · AnyTLS"]},
         ],
-        "rules": ["DOMAIN-SUFFIX,example.com,天机 TIANJI", "GEOIP,CN,DIRECT", "MATCH,天机 TIANJI"],
+        "rules": ["DOMAIN-SUFFIX,example.com,🌐 节点选择", "GEOIP,CN,DIRECT", "MATCH,🌐 节点选择"],
     }
     (profiles_dir / "sub1.yaml").write_text(yaml.safe_dump(sub_yaml, allow_unicode=True), encoding="utf-8")
     (clash_dir / "profiles.yaml").write_text(
@@ -109,6 +109,7 @@ def _make_fake_clash_env(tmp_path: Path) -> tuple[AppConfig, Path, Path, Path]:
         mihomo_group="🎯 出海总控",
         allowed_nodes_file=str(wl_file),
         clash_verge_dir=str(clash_dir),
+        managed_parent_groups=["🌐 节点选择", "🤖 AI", "✨ Gemini", "🎬 影音"],
     )
     return cfg, clash_dir, state_dir, override_js
 
@@ -168,6 +169,7 @@ def test_clash_manager_compile_backup_rollback_and_exports(tmp_path: Path):
     assert "🎯 出海总控" in group_names
     assert "🛟 全量应急（人工直选）" in group_names
     assert "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT" in compiled["rules"]
+    assert "DOMAIN,example.com,DIRECT" in compiled["rules"]
     assert "DOMAIN-SUFFIX,campus.edu.cn,DIRECT" in compiled["rules"]
     assert "DOMAIN-SUFFIX,huggingface.co,🎯 出海总控" in compiled["rules"]
 
@@ -222,6 +224,36 @@ def test_import_local_yaml_validation(tmp_path: Path):
     res = asyncio.run(mgr.import_subscription_yaml(valid_yaml, name="本地测试", reload_mihomo=False))
     assert res["ok"] is True
     assert res["proxy_count"] == 1
+
+
+def test_import_subscription_url_auto_directs_hostname(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("AI_NET_GUARD_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("AI_NET_GUARD_STATE_DIR", str(tmp_path / "state"))
+    cfg, clash_dir, state_dir, override_js = _make_fake_clash_env(tmp_path)
+    mgr = ClashVergeManager(cfg, override_script_path=override_js, clash_dir=clash_dir, state_dir=state_dir)
+
+    sub_yaml = yaml.safe_dump(
+        {"proxies": [{"name": "🇸🇬 SG-01 · AnyTLS", "type": "anytls", "server": "sg.example.net", "port": 443}]},
+        allow_unicode=True,
+    )
+    with patch.object(
+        ClashVergeManager,
+        "_fetch_subscription_text",
+        new=AsyncMock(return_value=(sub_yaml, {"upload": 1, "download": 2, "total": 100})),
+    ):
+        res = asyncio.run(
+            mgr.import_subscription_url(
+                url="https://sub.custom-provider.example/link/abc123",
+                name="自定义机场",
+                activate=True,
+                reload_mihomo=False,
+            )
+        )
+    assert res["ok"] is True
+    assert res["subscription_direct_host"] == "sub.custom-provider.example"
+    assert "sub.custom-provider.example" in cfg.custom_direct_domains
+    compiled = yaml.safe_load((clash_dir / "clash-verge.yaml").read_text(encoding="utf-8"))
+    assert "DOMAIN,sub.custom-provider.example,DIRECT" in compiled["rules"]
 
 
 def test_monitor_reset_anti_ban_and_quarantine(tmp_path: Path, monkeypatch):

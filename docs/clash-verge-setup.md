@@ -22,7 +22,7 @@ UI 层看起来"又挂了"。
 | 混合端口 | `127.0.0.1:7897`（系统代理指向这里） |
 | 控制端口 | `127.0.0.1:9097`，secret `set-your-secret` |
 | 代理模式 | 规则模式，系统代理开启（TUN 未启用，见下） |
-| 出站分组 | `🎯 出海总控` → `🤖 AI-稳定池`（IPv6 → AnyTLS → VLESS 自动降级），`天机 TIANJI / 🤖 AI / ✨ Gemini / 🎬 影音` 全部指向 `🎯 出海总控` |
+| 出站分组 | `🎯 出海总控` → `🤖 AI-稳定池`（IPv6 → AnyTLS → VLESS 自动降级），`🤖 AI / ✨ Gemini / 🎬 影音` 及自定义顶层分组全部指向 `🎯 出海总控` |
 
 配置文件位置：
 
@@ -93,11 +93,11 @@ curl -sS -A "clash-verge/v2.5.10" \
 
 - 不要再同时启动 Shadowrocket：它会抢走系统代理（1082）并把 DNS 换回 Fake-IP。
 - 开机自启：`com.ainetguard.clash-verge`（Clash Verge）与 `com.ainetguard.proxyenv`（代理变量）两个 LaunchAgent。
-- AI NetGuard 自身由 `com.panyuanhao.ai-net-guard` 这个 LaunchAgent 托管（KeepAlive）。
+- AI NetGuard 自身由 `com.ainetguard.daemon` 这个 LaunchAgent 托管（KeepAlive，可通过 `AI_NET_GUARD_LAUNCHD_LABEL` 自定义）。
 
 ## 统一守护与自愈（AI NetGuard 单守护架构）
 
-为避免多套脚本互相抢改节点导致“一会儿 HK 一会儿超时”，本地已移除独立 cron 看门狗，统一由 **AI NetGuard（`com.panyuanhao.ai-net-guard`，端口 `18888`）** 搭配 Clash Verge `profiles/Script.js` 处理：
+为避免多套脚本互相抢改节点导致“一会儿 HK 一会儿超时”，本地已移除独立 cron 看门狗，统一由 **AI NetGuard（`com.ainetguard.daemon`，端口 `18888`）** 搭配 Clash Verge `profiles/Script.js` 处理：
 
 1. `Script.js` 在订阅更新后自动构建热点优先的 `🤖 AI-稳定池（fallback）` 与 `🎯 出海总控`，关闭环形海外 DoH，启用 `keep-alive-idle: 15`；
 2. `AI NetGuard` 每 30 秒做多点实测（不看单点测速），并监听 Antigravity 流式 `unexpected EOF`；
@@ -110,19 +110,13 @@ proxyctl status   # 查看系统代理、环境变量、链路层级与海外/�
 curl -s http://127.0.0.1:18888/api/status | jq .report.overall_status
 ```
 
-## 2026-12-17 天机续购新套餐
+## 统一白名单与三端规则架构
 
-- 订阅链接不变（仍为同一份天机 TIANJI 订阅 URL，复用 Clash Verge 原 profile `AiNeticf4goQnYSr55hIk`），续购后套餐切换为 **500GB**、**2027-01-17 到期**，共 **73 个节点**（VLESS 39 / Hysteria2 21 / AnyTLS 12 / reject 1）。
-- 原套餐中的「家宽」节点已在机场侧下线（返回 503），新套餐不再包含家宽节点；其余非家宽节点名称与凭据保持一致，当前出口节点（如 `🇺🇸 圣何塞 · 07 · AnyTLS`）无缝续用。
-- 已清理 `Script.js`（及本仓库 `clash-ai-override.js`）中的 `GEMINI_OK` 白名单，移除全部失效家宽节点，保留新套餐内实际存在的非家宽可用节点。
-
-## 2026-12-19 AI NetGuard v3.0 升级与三端规则统一
-
-- **根治 6 小时断连根因**：将 2026-12-17 实测通过的 21 个无家宽、无失效优选节点（10 AnyTLS + 11 VLESS TCP，覆盖 SG/JP/US/DE/TW）统一写入 `audits/2026-12-19-tianji-500g-unified/good_names.json`、`clash-ai-override.js` 与 Clash Verge `profiles/Script.js`；彻底剔除 `⚡ 优选 🇯🇵 · 01..10` 与所有 `备用` 死节点；同时修复 `node_exit_family()` 将 `优选` 编号折合为同一家族，避免在同类死节点间打转耗尽防封控额度。
+- **自动排除失效/受限节点**：在 `~/.config/ai-net-guard/allowed_nodes.json`（可在 Web 控制台导入或勾选）中维护经过实测的干净 AI 节点白名单；若白名单为空，`clash-ai-override.js` 会自动按「非家宽 IPv6 → IPv4 AnyTLS → IPv4 VLESS」分层排序，并剔除 HK/CN/MO/RU 受限区、公告提示行及低存活率节点。同时 `node_exit_family()` 将同类节点折合为同一出口家族，避免在同类故障节点间打转耗尽防封控额度。
 - **人机共治控制中心（`127.0.0.1:18888`）**：
-  - 新增人工接管锁定（`manual_lock`）、一键解锁防封控计数（`POST /api/anti-ban/reset`）、清空隔离/CN缓存（`POST /api/quarantine/clear`）、全量订阅节点应急直切（`POST /api/mihomo/switch-any`）及 `🛟 全量应急（人工直选）` 策略组；
-  - 新增订阅 URL/YAML 导入与一键刷新、白名单 JSON/audit/文本导入、自定义直连/代理域名编辑、`Script.js` 在线编辑与自动备份一键回滚、纯 Python `clash-verge.yaml` 编译器与 Mihomo 热重载；
-  - 新增三端统一导出（`/api/export/clash-script`、`clash-mi`、`shadowrocket`、`whitelist`），含真实订阅链接的产物仅保存在本机 `~/.local/state/ai-net-guard/exports/`，绝不提交公开仓库。
+  - 支持人工接管锁定（`manual_lock`）、一键解锁防封控计数（`POST /api/anti-ban/reset`）、清空隔离/CN缓存（`POST /api/quarantine/clear`）、全量订阅节点应急直切（`POST /api/mihomo/switch-any`）及 `🛟 全量应急（人工直选）` 策略组；
+  - 支持订阅 URL/YAML 导入与一键刷新（导入或刷新订阅 URL 时自动提取订阅域名加入直连规则）、白名单 JSON/audit/文本导入、自定义直连/代理域名编辑、`Script.js` 在线编辑与自动备份一键回滚、纯 Python `clash-verge.yaml` 编译器与 Mihomo 热重载；
+  - 支持三端统一导出（`/api/export/clash-script`、`clash-mi`、`shadowrocket`、`whitelist`），含真实订阅链接的产物仅保存在本机 `~/.local/state/ai-net-guard/exports/`，绝不提交公开仓库。
 - **三端统一规则**：Mac、Windows 与 iPhone 统一置顶 `AND,((NETWORK,UDP),(DST-PORT,443)),REJECT`（阻断 QUIC 防 Google/Gemini/YouTube 断流或地区泄露）及全套国内外 AI/开发域名规则。
   - Windows 一键同步：`git pull && powershell -ExecutionPolicy Bypass -File .\scripts\sync-windows.ps1`
-  - iPhone 端：`NetGuardMobile` 已对齐统一节点顺位与规则生成器；即用导出文件可直接在 Mac `http://127.0.0.1:18888` 下载。
+  - 移动端即用导出文件可直接在 Mac `http://127.0.0.1:18888` 下载。

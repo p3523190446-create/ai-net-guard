@@ -99,6 +99,36 @@ def test_run_agy_task_isolates_process_group_and_strips_ansi_json(tmp_path: Path
     assert pgid != os.getpgrp()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX executable shell script test")
+def test_run_agy_task_uses_turn_wall_clock_duration_not_cumulative_session_age(tmp_path: Path) -> None:
+    """Bug 3 regression: resumed `agy -r` reports cumulative conversation age (e.g. 182532.17s = 50.7h)."""
+    fake_agy = _write_exec_script(
+        tmp_path / "fake_agy_resumed",
+        (
+            f"#!{sys.executable}\n"
+            "import json\n"
+            "payload = {\n"
+            "    'conversation_id': 'conv-old-50h',\n"
+            "    'status': 'SUCCESS',\n"
+            "    'response': '本轮只跑了一秒',\n"
+            "    'duration_seconds': 182532.17,\n"
+            "}\n"
+            "print(json.dumps(payload, ensure_ascii=False))\n"
+        ),
+    )
+    res = asyncio.run(
+        run_agy_task(
+            prompt="查一下最新日志",
+            conversation_id="conv-old-50h",
+            agy_bin=str(fake_agy),
+            timeout_sec=10,
+        )
+    )
+    assert res.ok is True
+    assert res.duration_sec < 5.0
+    assert res.session_duration_sec == 182532.17
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process-group cancel test")
 def test_run_agy_task_cancel_terminates_process_group_and_child(tmp_path: Path) -> None:
     pid_file = tmp_path / "cancel_pids.txt"

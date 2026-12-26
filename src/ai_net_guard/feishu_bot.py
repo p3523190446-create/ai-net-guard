@@ -920,7 +920,9 @@ class FeishuBotService:
             "app_id_preview": _mask_id(self.config.app_id),
             "has_secret": bool(self.config.app_secret.strip()),
             "allowed_open_ids": list(self.config.allowed_open_ids),
+            "allowed_open_ids_masked": [_mask_id(x) for x in self.config.allowed_open_ids],
             "notify_chat_id": self.config.notify_chat_id,
+            "notify_chat_id_masked": _mask_id(self.config.notify_chat_id),
             "notify_on_alert": self.config.notify_on_alert,
             "machine_name": self.effective_machine_name(),
             "agent_enabled": self.config.agent_enabled,
@@ -937,6 +939,7 @@ class FeishuBotService:
             "last_error": self.last_error,
             "last_message_at": self.last_message_at,
             "last_sender_open_id": self.last_sender_open_id,
+            "last_sender_open_id_masked": _mask_id(self.last_sender_open_id),
             "setup_ready": bool(LARK_SDK_AVAILABLE and self.config.app_id.strip() and self.config.app_secret.strip()),
         }
 

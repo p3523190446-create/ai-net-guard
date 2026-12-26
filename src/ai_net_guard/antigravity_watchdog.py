@@ -50,6 +50,10 @@ CN_LOCATION_RE = re.compile(
     r"(?:Detected location:\s*CN|User location is not supported for the API use|UNSUPPORTED_LOCATION)",
     re.IGNORECASE,
 )
+STREAM_IDLE_TIMEOUT_RE = re.compile(
+    r"stream\s+idle\s+timeout(?:\s*\([^)]*\))?",
+    re.IGNORECASE,
+)
 
 
 def _classify_stream_error(detail: str) -> str:
@@ -364,6 +368,7 @@ class AntigravityWatchdog:
             "post_eof": 0,
             "connection_reset_or_pipe": 0,
             "timeout": 0,
+            "stream_idle_timeout": 0,
             "other": 0,
         }
         empty_result: dict[str, Any] = {
@@ -372,6 +377,7 @@ class AntigravityWatchdog:
             "terminal_error_count": 0,
             "oauth_error_count": 0,
             "cn_hit_count": 0,
+            "stream_idle_timeout_count": 0,
             "resumed_conversations_events": 0,
             "error_breakdown": breakdown,
             "recent_samples": [],
@@ -398,12 +404,18 @@ class AntigravityWatchdog:
         terminal_error_count = 0
         oauth_error_count = 0
         cn_hit_count = 0
+        stream_idle_timeout_count = 0
         resumed_events = 0
         samples: list[str] = []
         last_stream_error_line = ""
 
         for line in lines:
             matched_stream = False
+            matched_idle_timeout = bool(STREAM_IDLE_TIMEOUT_RE.search(line))
+            if matched_idle_timeout:
+                stream_idle_timeout_count += 1
+                breakdown["stream_idle_timeout"] = breakdown.get("stream_idle_timeout", 0) + 1
+
             if TERMINAL_EOF_RE.search(line):
                 terminal_error_count += 1
                 kind = _classify_stream_error(line)
@@ -417,7 +429,7 @@ class AntigravityWatchdog:
                     breakdown[kind] = breakdown.get(kind, 0) + 1
                     matched_stream = True
 
-            if matched_stream:
+            if matched_stream or matched_idle_timeout:
                 trimmed = line[:220]
                 last_stream_error_line = trimmed
                 samples.append(trimmed)
@@ -439,6 +451,7 @@ class AntigravityWatchdog:
             "terminal_error_count": terminal_error_count,
             "oauth_error_count": oauth_error_count,
             "cn_hit_count": cn_hit_count,
+            "stream_idle_timeout_count": stream_idle_timeout_count,
             "resumed_conversations_events": resumed_events,
             "error_breakdown": breakdown,
             "recent_samples": samples[-8:],

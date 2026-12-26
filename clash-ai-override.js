@@ -3,7 +3,7 @@
 // 1. 清除订阅自带的环形海外 DoH DNS，统一使用国内高速 DoH + 开启 IPv6 DNS 与 TCP 长连接保活；
 // 2. 自动按「非家宽 IPv6 -> IPv4 AnyTLS -> IPv4 VLESS/TCP -> 家宽 IPv6」排序构建「🤖 AI-稳定池（fallback）」与「🎯 出海总控（select）」；
 // 3. 屏蔽香港/中国大陆/俄等 AI 受限节点及提示信息行，剔除热点下高丢包的 IPv4 Hysteria2 节点；
-// 4. 统一接管「天机 TIANJI / 🤖 AI / ✨ Gemini / 🎬 影音」，并置顶国内直连与海外 AI/开发规则。
+// 4. 统一接管顶层代理分组（默认「🤖 AI / ✨ Gemini / 🎬 影音」），并置顶国内直连与海外 AI/开发规则。
 
 function main(config, profileName) {
   config["ipv6"] = true;
@@ -143,32 +143,9 @@ function main(config, profileName) {
     tieredNodes.push("DIRECT");
   }
 
-  // ===== 2026-12-19 三端统一实测分组（谷歌地区判定）：只让「测试通过且无家宽/无失效优选」的节点进入可用池 =====
-  // 剔除：全部家宽（已下线）、⚡ 优选 🇯🇵 · 01..10（死节点）、香港/CN/MO/RU、新加坡 01（飘移 Vietnam）、备用死节点与 IPv4 Hy2。
+  // ===== 节点白名单池（通过 AI NetGuard 控制台自动同步；留空时自动按 tieredNodes 分层择优） =====
   // <<AI_NET_GUARD_POOL_START>>
-  const GEMINI_OK = [
-    "🇸🇬 新加坡 · 优化 · AnyTLS",
-    "🇯🇵 东京 · 15 · AnyTLS",
-    "🇯🇵 东京 · 13 · AnyTLS",
-    "🇯🇵 东京 · 16 · AnyTLS",
-    "🇯🇵 东京 · 11 · AnyTLS",
-    "🇺🇸 圣何塞 · 07 · AnyTLS",
-    "🇯🇵 东京 · 14 · AnyTLS",
-    "🇯🇵 东京 · 10 · AnyTLS",
-    "🇯🇵 东京 · 19 · AnyTLS",
-    "🇺🇸 洛杉矶 · 08 · AnyTLS",
-    "🇯🇵 东京 · 15 · TCP",
-    "🇯🇵 东京 · 13 · TCP",
-    "🇯🇵 东京 · 16 · TCP",
-    "🇯🇵 东京 · 11 · TCP",
-    "🇩🇪 德国 · 01 · TCP",
-    "🇺🇸 圣何塞 · 07 · TCP",
-    "🇯🇵 东京 · 14 · TCP",
-    "🇹🇼 台湾 · 01 · TCP",
-    "🇯🇵 东京 · 10 · TCP",
-    "🇯🇵 东京 · 19 · TCP",
-    "🇺🇸 洛杉矶 · 08 · TCP",
-  ];
+  const GEMINI_OK = [];
   // <<AI_NET_GUARD_POOL_END>>
   const okSet = new Set(GEMINI_OK);
   const okNodes = GEMINI_OK.filter((n) => usableProxies.some((p) => p.name === n));
@@ -211,7 +188,7 @@ function main(config, profileName) {
   };
 
   // 3. 统一接管原有顶层分组，并修复自带 http:// 测速告警
-  const managedParents = new Set(["天机 TIANJI", "🤖 AI", "✨ Gemini", "🎬 影音"]);
+  const managedParents = new Set(["🤖 AI", "✨ Gemini", "🎬 影音"]);
   const customNames = new Set([mainSelectGroup.name, aiFallbackGroup.name, emergencyGroup.name, blockedGroup.name]);
   const existingGroups = Array.isArray(config["proxy-groups"]) ? config["proxy-groups"] : [];
   const filteredGroups = existingGroups
@@ -298,8 +275,6 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,weixin.qq.com,DIRECT",
     "DOMAIN-SUFFIX,wechat.com,DIRECT",
     "DOMAIN-SUFFIX,edu.cn,DIRECT",
-    "DOMAIN,sub1.tianjiyun.org,DIRECT",
-    "DOMAIN,bslvn.divinations.top,DIRECT",
     "GEOIP,LAN,DIRECT,no-resolve",
     // <<AI_NET_GUARD_CUSTOM_DIRECT_START>>
     // <<AI_NET_GUARD_CUSTOM_DIRECT_END>>

@@ -206,3 +206,29 @@ def test_proxy_off_never_counts_failure_or_cooldown(tmp_path: Path, monkeypatch)
     assert monitor.consecutive_failures == 0
     assert monitor.get_anti_ban_status()["allowed"] is True
     assert monitor.get_anti_ban_status()["heals_today"] == 0
+
+
+def test_update_config_preserves_speedtest_and_reset_anti_ban_keeps_bounded_deque(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from collections import deque
+
+    monkeypatch.setenv("AI_NET_GUARD_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("AI_NET_GUARD_STATE_DIR", str(tmp_path / "state"))
+
+    monitor = NetworkMonitor(config=AppConfig(ag_log_path=str(tmp_path / "missing.log")))
+
+    # Bug 1 regression: update_config() must NOT recreate SpeedtestManager or wipe its running state
+    original_speedtest = monitor.speedtest
+    original_speedtest._running = True
+    original_speedtest._stage = "测试进行中"
+    monitor.update_config({"auto_heal": False, "manual_lock": True})
+    assert monitor.speedtest is original_speedtest
+    assert monitor.speedtest._running is True
+    assert monitor.speedtest._stage == "测试进行中"
+
+    # Bug 2 regression: reset_anti_ban() must preserve deque(..., maxlen=200), not degrade to unbounded list
+    monitor._record_auto_heal("r1", "JP-1")
+    monitor.reset_anti_ban()
+    assert isinstance(monitor.auto_heal_records, deque)
+    assert monitor.auto_heal_records.maxlen == 200

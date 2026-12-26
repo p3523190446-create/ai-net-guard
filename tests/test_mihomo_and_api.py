@@ -50,7 +50,10 @@ def test_filter_clean_ai_nodes() -> None:
 
 
 def test_mihomo_test_and_select_best() -> None:
-    client = MihomoClient(api_url="http://127.0.0.1:9097")
+    client = MihomoClient(
+        api_url="http://127.0.0.1:9097",
+        managed_parents=("🌐 节点选择", "🤖 AI", "✨ Gemini", "🎬 影音"),
+    )
     fake_status = MihomoStatus(
         connected=True,
         api_url="http://127.0.0.1:9097",
@@ -169,7 +172,10 @@ def test_classify_node_and_group_delays() -> None:
     assert classify_node("剩余流量：50GB") == ("🌐", "info")
     assert classify_node("新加坡 SG-03") == ("🇸🇬", "recommended")
 
-    client = MihomoClient(api_url="http://127.0.0.1:9097")
+    client = MihomoClient(
+        api_url="http://127.0.0.1:9097",
+        managed_parents=("🌐 节点选择", "🤖 AI", "✨ Gemini", "🎬 影音"),
+    )
     fake_status = MihomoStatus(
         connected=True,
         api_url="http://127.0.0.1:9097",
@@ -191,7 +197,10 @@ def test_classify_node_and_group_delays() -> None:
 
 
 def test_mihomo_get_connections() -> None:
-    client = MihomoClient(api_url="http://127.0.0.1:9097")
+    client = MihomoClient(
+        api_url="http://127.0.0.1:9097",
+        managed_parents=("🌐 节点选择", "🤖 AI", "✨ Gemini", "🎬 影音"),
+    )
 
     class _FakeResp:
         status_code = 200
@@ -224,8 +233,8 @@ def test_nested_selector_group_penetration_and_skip_meta() -> None:
     nested_proxies = {
         "🤖 AI": {
             "type": "Selector",
-            "now": "天机 TIANJI",
-            "all": ["AI 家宽", "天机 TIANJI", "AI 自动", "📍 指定节点"],
+            "now": "🌐 节点选择",
+            "all": ["AI 家宽", "🌐 节点选择", "AI 自动", "📍 指定节点"],
         },
         "AI 家宽": {
             "type": "Selector",
@@ -242,7 +251,7 @@ def test_nested_selector_group_penetration_and_skip_meta() -> None:
             "now": "🇯🇵 东京 · 11",
             "all": ["🇯🇵 东京 · 11", "🇺🇸 洛杉矶 · 05"],
         },
-        "天机 TIANJI": {
+        "🌐 节点选择": {
             "type": "Selector",
             "now": "📍 指定节点",
             "all": ["📍 指定节点", "⚡ 自动选择"],
@@ -263,7 +272,10 @@ def test_nested_selector_group_penetration_and_skip_meta() -> None:
         "🇭🇰 香港家宽": {"type": "URLTest", "now": "hk-node-1", "all": ["hk-node-1"]},
     }
 
-    client = MihomoClient(api_url="http://127.0.0.1:9097")
+    client = MihomoClient(
+        api_url="http://127.0.0.1:9097",
+        managed_parents=("🌐 节点选择", "🤖 AI", "✨ Gemini", "🎬 影音"),
+    )
 
     async def fake_delay(node: str, **kwargs):
         return {"🇯🇵 东京 · 11": 410, "🇺🇸 洛杉矶 · 05": 240}.get(node)
@@ -320,8 +332,8 @@ def test_hotspot_priority_resolve_leaf_and_parent_sync() -> None:
             "now": "🇸🇬 新加坡 · 01 · IPv6",
             "all": ["🇸🇬 新加坡 · 01 · IPv6", "🇯🇵 东京 · 10 · IPv6", "🇯🇵 东京 · 13 · AnyTLS"],
         },
-        "天机 TIANJI": {"type": "Selector", "now": "📍 指定节点", "all": ["🎯 出海总控", "📍 指定节点"]},
-        "🤖 AI": {"type": "Selector", "now": "天机 TIANJI", "all": ["🎯 出海总控", "天机 TIANJI"]},
+        "🌐 节点选择": {"type": "Selector", "now": "📍 指定节点", "all": ["🎯 出海总控", "📍 指定节点"]},
+        "🤖 AI": {"type": "Selector", "now": "🌐 节点选择", "all": ["🎯 出海总控", "🌐 节点选择"]},
         "✨ Gemini": {"type": "Selector", "now": "🤖 AI", "all": ["🎯 出海总控", "🤖 AI"]},
         "🎬 影音": {"type": "Selector", "now": "🇯🇵 东京 · 14 · Hy2", "all": ["🎯 出海总控", "🇯🇵 东京 · 14 · Hy2"]},
         "📍 指定节点": {"type": "Selector", "now": "🇯🇵 东京 · 13 · AnyTLS", "all": ["🇯🇵 东京 · 13 · AnyTLS", "🇸🇬 新加坡 · 01"]},
@@ -343,7 +355,10 @@ def test_hotspot_priority_resolve_leaf_and_parent_sync() -> None:
     assert ordered.index("🇯🇵 东京 · 10 · IPv6") < ordered.index("🇯🇵 东京 · 13 · AnyTLS")
     assert ordered.index("🇯🇵 东京 · 13 · AnyTLS") < ordered.index("🇯🇵 东京 · 11 · Hy2")
 
-    client = MihomoClient(api_url="http://127.0.0.1:9097")
+    client = MihomoClient(
+        api_url="http://127.0.0.1:9097",
+        managed_parents=("🌐 节点选择", "🤖 AI", "✨ Gemini", "🎬 影音"),
+    )
 
     class _FakeResp:
         status_code = 200
@@ -378,5 +393,5 @@ def test_hotspot_priority_resolve_leaf_and_parent_sync() -> None:
     # Switched 🎯 出海总控 AND synced drifted parent groups to 🎯 出海总控
     calls = [c.args for c in mock_switch.await_args_list]
     assert calls[0] == ("🎯 出海总控", "🇯🇵 东京 · 10 · IPv6")
-    for parent in ("天机 TIANJI", "🤖 AI", "✨ Gemini", "🎬 影音"):
+    for parent in ("🌐 节点选择", "🤖 AI", "✨ Gemini", "🎬 影音"):
         assert (parent, "🎯 出海总控") in calls

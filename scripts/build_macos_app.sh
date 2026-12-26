@@ -49,11 +49,11 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'EOF'
   <key>CFBundleDisplayName</key>
   <string>AI NetGuard</string>
   <key>CFBundleIdentifier</key>
-  <string>com.panyuanhao.ai-net-guard-app</string>
+  <string>com.ainetguard.app</string>
   <key>CFBundleVersion</key>
-  <string>2.0.0</string>
+  <string>3.1.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.0.0</string>
+  <string>3.1.0</string>
   <key>CFBundleExecutable</key>
   <string>AINetGuard</string>
   <key>CFBundleIconFile</key>

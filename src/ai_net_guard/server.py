@@ -12,6 +12,7 @@ from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
+from . import __version__
 from .clash_manager import (
     ClashVergeManager,
     normalize_domain_list,
@@ -57,6 +58,7 @@ class ConfigUpdateRequest(BaseModel):
     ag_cn_heal_enabled: bool | None = None
     allowed_nodes_file: str | None = None
     strict_whitelist: bool | None = None
+    managed_parent_groups: list[str] | None = None
 
 
 class OutingStartRequest(BaseModel):
@@ -179,7 +181,7 @@ def create_app(config: AppConfig | None = None, start_monitor: bool = True) -> F
         yield
         await monitor.stop_background()
 
-    app = FastAPI(title="AI NetGuard", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="AI NetGuard", version=__version__, lifespan=lifespan)
     app.state.monitor = monitor
     app.state.clash_manager = clash_mgr
 

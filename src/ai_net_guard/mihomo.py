@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,8 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+
+DEFAULT_MANAGED_PARENTS: tuple[str, ...] = ("🤖 AI", "✨ Gemini", "🎬 影音")
 
 INFO_NODE_RE = re.compile(
     r"剩余|流量|过期|到期|官网|网址|群|通知|维护|重置|套餐|距离|客服|返利|购买|试用|\bDIRECT\b|\bREJECT\b|\bPASS(?:-RULE)?\b",
@@ -250,9 +253,30 @@ def resolve_effective_selector_group(proxies: dict[str, Any], start_group: str) 
 class MihomoClient:
     """Async REST client for Mihomo / Clash Meta External Controller."""
 
-    def __init__(self, api_url: str = "http://127.0.0.1:9097", secret: str = "") -> None:
+    def __init__(
+        self,
+        api_url: str = "http://127.0.0.1:9097",
+        secret: str = "",
+        managed_parents: list[str] | tuple[str, ...] | None = None,
+    ) -> None:
         self.api_url = api_url.rstrip("/")
         self.secret = secret
+        self.managed_parents: tuple[str, ...] = self._resolve_managed_parents(managed_parents)
+
+    @staticmethod
+    def _resolve_managed_parents(
+        configured: list[str] | tuple[str, ...] | None = None,
+    ) -> tuple[str, ...]:
+        env_raw = os.environ.get("AI_NET_GUARD_MANAGED_GROUPS", "")
+        env_groups = [x.strip() for x in env_raw.split(",") if x.strip()] if env_raw else []
+        merged: list[str] = []
+        for source in (DEFAULT_MANAGED_PARENTS, configured or (), env_groups):
+            for item in source:
+                if isinstance(item, str):
+                    clean = item.strip()
+                    if clean and clean not in merged:
+                        merged.append(clean)
+        return tuple(merged)
 
     def _headers(self) -> dict[str, str]:
         if self.secret:
@@ -534,7 +558,7 @@ class MihomoClient:
                 if resp.status_code in (200, 204):
                     if sync_parents:
                         proxies_map = await self.fetch_proxies_map()
-                        for parent in ("天机 TIANJI", "🤖 AI", "✨ Gemini", "🎬 影音"):
+                        for parent in self.managed_parents:
                             p_meta = proxies_map.get(parent)
                             if (
                                 isinstance(p_meta, dict)
@@ -642,7 +666,7 @@ class MihomoClient:
         ok, msg = await self.switch_node(status.active_group, best_node)
         if ok:
             if proxies_map:
-                for parent in ("天机 TIANJI", "🤖 AI", "✨ Gemini", "🎬 影音"):
+                for parent in self.managed_parents:
                     p_meta = proxies_map.get(parent)
                     if (
                         isinstance(p_meta, dict)

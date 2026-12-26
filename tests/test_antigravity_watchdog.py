@@ -427,3 +427,81 @@ def test_flush_grace_window_ignores_self_inflicted_eofs(tmp_path: Path) -> None:
     res_after = wd.poll(now_mono=525.0)
     assert res_after["recent_eof_count"] == 3
     assert res_after["should_heal"] is True
+
+
+def test_diagnose_antigravity_all_five_layers_including_layer4_media_bloat(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_NET_GUARD_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("AI_NET_GUARD_STATE_DIR", str(tmp_path / "state"))
+
+    log_file = tmp_path / "language_server.log"
+    fake_mihomo = MihomoStatus(
+        connected=True,
+        api_url="http://127.0.0.1:9097",
+        active_group="🎯 出海总控",
+        current_node="🇯🇵 东京 · 19 · AnyTLS",
+        group_nodes=["🇯🇵 东京 · 19 · AnyTLS"],
+    )
+    proxies_map = {"🇯🇵 东京 · 19 · AnyTLS": {"type": "AnyTLS"}}
+
+    def _run_diag(report: DiagnosticReport, log_text: str, conns: list[dict]) -> dict:
+        log_file.write_text(log_text, encoding="utf-8")
+        cfg = AppConfig(ag_log_path=str(log_file), ag_watchdog_enabled=False, mihomo_group="🎯 出海总控")
+        mon = NetworkMonitor(config=cfg)
+        mon.latest_report = report
+        with (
+            patch("ai_net_guard.mihomo.MihomoClient.get_status", AsyncMock(return_value=fake_mihomo)),
+            patch("ai_net_guard.mihomo.MihomoClient.fetch_proxies_map", AsyncMock(return_value=proxies_map)),
+            patch("ai_net_guard.mihomo.MihomoClient.get_connections", AsyncMock(return_value=conns)),
+        ):
+            return asyncio.run(mon.diagnose_antigravity())
+
+    # 1) OK
+    d_ok = _run_diag(_healthy_report(), "INFO normal startup\n", [])
+    assert d_ok["diagnosis_layer"] == "ok"
+    assert d_ok["max_ag_upload_bytes"] == 0
+    assert d_ok["max_ag_upload_mb"] == 0.0
+
+    # 2) Layer 1: proxy stream errors
+    d_l1 = _run_diag(_healthy_report(), RETRY_EOF_LINE, [])
+    assert d_l1["diagnosis_layer"] == "layer1_proxy_stream"
+
+    # 3) Layer 2: resumed conversations (zombie/compact)
+    d_l2 = _run_diag(
+        _healthy_report(),
+        "I1226 01:00:00 server.go:99] Resuming 2 conversation(s) interrupted by server restart\n",
+        [],
+    )
+    assert d_l2["diagnosis_layer"] == "layer2_compact_or_zombie"
+
+    # 4) Layer 3: base net or proxy config (e.g., proxy not listening)
+    l3_report = _healthy_report()
+    l3_report.proxy_state = ProxyState(effective_proxy_url="", port_listening=False)
+    d_l3 = _run_diag(l3_report, "", [])
+    assert d_l3["diagnosis_layer"] == "layer3_base_net_or_proxy_cfg"
+
+    # 5a) Layer 4 via >=50MB daily-cloudcode-pa upload
+    heavy_conn = [
+        {
+            "host": "daily-cloudcode-pa.googleapis.com",
+            "process": "language_server",
+            "rule": "DOMAIN-SUFFIX",
+            "chains": ["🇯🇵 东京 · 19 · AnyTLS"],
+            "upload": 62 * 1024 * 1024,
+            "download": 200000,
+        }
+    ]
+    d_l4_upload = _run_diag(_healthy_report(), "", heavy_conn)
+    assert d_l4_upload["diagnosis_layer"] == "layer4_media_bloat"
+    assert d_l4_upload["max_ag_upload_bytes"] == 62 * 1024 * 1024
+    assert d_l4_upload["max_ag_upload_mb"] == 62.0
+    assert "新开干净对话" in d_l4_upload["recommended_action"]
+
+    # 5b) Layer 4 via stream idle timeout in log
+    idle_log = (
+        "E1226 02:15:00.123456 999 errorreport.go:282] "
+        "agent executor error: stream idle timeout (5m0s)\n"
+    )
+    d_l4_idle = _run_diag(_healthy_report(), idle_log, [])
+    assert d_l4_idle["diagnosis_layer"] == "layer4_media_bloat"
+    assert d_l4_idle["log_summary"]["stream_idle_timeout_count"] == 1
+    assert d_l4_idle["log_summary"]["error_breakdown"]["stream_idle_timeout"] == 1

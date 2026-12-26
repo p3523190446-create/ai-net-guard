@@ -101,6 +101,7 @@
     }
     .grid-2 { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; }
     .grid-2-eq { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .grid-2 > *, .grid-2-eq > *, .panel, .finding, .ip-card, .site-card, .node-card, .kpi-tile, .export-card { min-width: 0; max-width: 100%; }
     @media (max-width: 960px) { .grid-2, .grid-2-eq { grid-template-columns: 1fr; } }
     .pipeline { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
     @media (max-width: 1020px) { .pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -128,9 +129,9 @@
     .pipe-sum { font-size: 12px; color: var(--muted); }
     .finding { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 13px 15px; margin-bottom: 10px; }
     .finding:last-child { margin-bottom: 0; }
-    .finding-title { font-weight: 700; font-size: 14px; margin-bottom: 5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .finding-detail { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
-    .finding-action { font-size: 13px; color: #93c5fd; }
+    .finding-title { font-weight: 700; font-size: 14px; margin-bottom: 5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
+    .finding-detail { font-size: 13px; color: var(--muted); margin-bottom: 6px; overflow-wrap: anywhere; }
+    .finding-action { font-size: 13px; color: #93c5fd; overflow-wrap: anywhere; }
     .ip-card { background: linear-gradient(160deg, var(--panel-2), var(--panel-3)); border: 1px solid var(--border); border-radius: 16px; padding: 18px 20px; }
     .ip-hero { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
     .ip-flag { font-size: 42px; line-height: 1; }
@@ -168,13 +169,86 @@
     .node-card.current { border-color: var(--ok); background: rgba(34,197,94,.08); }
     .node-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
     .node-name { font-size: 13px; font-weight: 600; word-break: break-all; }
+    .table-wrap { width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--border); }
     th { color: var(--muted); font-weight: 600; font-size: 12px; }
-    .field-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    input, select, textarea { background: var(--panel-3); border: 1px solid var(--border); color: var(--text); padding: 9px 11px; border-radius: 9px; font-size: 13px; flex: 1; min-width: 140px; font-family: inherit; }
+    .field-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; min-width: 0; max-width: 100%; }
+    .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+    .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .field input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), .field select { width: 100%; min-width: 0; flex: 0 0 auto; }
+    input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea { background: var(--panel-3); border: 1px solid var(--border); color: var(--text); padding: 9px 11px; border-radius: 9px; font-size: 13px; flex: 1 1 120px; min-width: 0; max-width: 100%; font-family: inherit; }
+    input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; min-width: 16px; max-width: 16px; flex: 0 0 auto; margin: 0; accent-color: var(--accent); cursor: pointer; }
+    input[type="file"] { background: var(--panel-3); border: 1px solid var(--border); color: var(--text); padding: 4px 6px; border-radius: 8px; font-size: 11.5px; max-width: 100%; min-width: 0; flex: 0 1 auto; }
     textarea { width: 100%; min-height: 96px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5; }
     input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+    pre { max-width: 100%; overflow-x: auto; overflow-wrap: anywhere; }
+    .quota-strip {
+      margin-top: 10px; padding-top: 10px; border-top: 1px dashed rgba(54,74,110,.6);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      cursor: pointer; font-size: 12.5px;
+    }
+    .quota-strip:hover .quota-strip-link { text-decoration: underline; }
+    .quota-strip-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+    .quota-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; width: 100%; }
+    @media (max-width: 760px) { .quota-grid { grid-template-columns: 1fr; } }
+    .quota-card {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 13px;
+      padding: 13px 15px; display: flex; flex-direction: column; gap: 10px; min-width: 0;
+    }
+    .quota-card.warn { border-color: rgba(245,158,11,.55); }
+    .quota-card.critical { border-color: rgba(239,68,68,.65); box-shadow: 0 0 16px rgba(239,68,68,.12); }
+    .quota-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .quota-card-title { font-size: 13.5px; font-weight: 700; }
+    .quota-bucket { display: flex; flex-direction: column; gap: 5px; }
+    .quota-bucket-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+    .quota-pct { font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .quota-track { height: 7px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; }
+    .quota-fill { height: 100%; border-radius: 999px; transition: width .25s ease; }
+    .quota-fill.ok { background: linear-gradient(90deg, #22c55e, #4ade80); }
+    .quota-fill.warn { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
+    .quota-fill.critical { background: linear-gradient(90deg, #ef4444, #f87171); }
+    .quota-burn {
+      font-size: 12px; padding: 7px 10px; border-radius: 9px;
+      background: rgba(8,12,20,.55); border: 1px solid rgba(36,49,73,.75); color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+    .quota-burn.warn { background: var(--warn-bg); border-color: rgba(245,158,11,.38); color: #fde68a; }
+    .quota-burn.critical { background: var(--fail-bg); border-color: rgba(239,68,68,.42); color: #fecaca; }
+    .diag-drawer { margin-top: 10px; padding-top: 10px; border-top: 1px dashed rgba(54,74,110,.6); width: 100%; }
+    .diag-drawer summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: #93c5fd; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .diag-drawer summary::-webkit-details-marker { display: none; }
+    .diag-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin-top: 10px; }
+    @media (max-width: 900px) { .diag-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 520px) { .diag-grid { grid-template-columns: 1fr; } }
+    .diag-cell { background: var(--panel-3); border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; min-width: 0; }
+    .diag-cell-k { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+    .diag-cell-v { font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+    .diag-action-box { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12.5px; }
+    .diag-action-box.warn { border-color: rgba(245,158,11,.5); background: rgba(245,158,11,.08); }
+    .diag-action-box.critical { border-color: rgba(239,68,68,.55); background: rgba(239,68,68,.1); }
+    .diag-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    @media (max-width: 640px) {
+      .wrap { padding: 10px 12px 32px; }
+      .hero { padding: 11px 13px; gap: 9px; border-radius: 14px; margin-bottom: 10px; }
+      .brand { gap: 10px; min-width: 0; width: 100%; }
+      .brand-logo { width: 34px; height: 34px; border-radius: 10px; }
+      .brand h1 { font-size: 15.5px; gap: 6px; margin-bottom: 2px; }
+      .brand p { font-size: 12px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: 100%; }
+      .actions button.btn { padding: 6px 8px; font-size: 12px; justify-content: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding: 5px; gap: 6px; margin-bottom: 12px; }
+      .tabs::-webkit-scrollbar { display: none; }
+      .tab-btn { flex: 0 0 auto; white-space: nowrap; padding: 7px 11px; font-size: 12.5px; }
+      .form-grid { grid-template-columns: 1fr; }
+      .panel { padding: 13px 14px; }
+      .kpi-tile { padding: 10px 11px; }
+      .kpi-tile-v { font-size: 15.5px; }
+      .ip-addr { font-size: 17px; word-break: break-all; }
+      .kv-grid { grid-template-columns: 1fr; }
+      .backup-row { flex-direction: column; align-items: flex-start; }
+    }
     .tag-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--border); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     .tag-chip button { background: none; border: none; color: #f87171; cursor: pointer; padding: 0 2px; font-size: 13px; line-height: 1; }
     .tag-list { display: flex; flex-wrap: wrap; gap: 6px; min-height: 30px; padding: 8px; background: var(--panel-3); border: 1px solid var(--border); border-radius: 10px; }
@@ -210,7 +284,7 @@
     .muted { color: var(--muted); font-size: 12px; }
     .kpi-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
     @media (max-width: 960px) { .kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-    @media (max-width: 560px) { .kpi-grid-4 { grid-template-columns: 1fr; } }
+    @media (max-width: 340px) { .kpi-grid-4 { grid-template-columns: 1fr; } }
     .kpi-tile { background: var(--panel-2); border: 1px solid var(--border); border-radius: 13px; padding: 13px 15px; display: flex; flex-direction: column; gap: 4px; }
     .kpi-tile-k { font-size: 11.5px; color: var(--muted); }
     .kpi-tile-v { font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -249,7 +323,7 @@
         </div>
         <div>
           <h1>
-            <span>AI NetGuard v2.0</span>
+            <span id="app-version-title">AI NetGuard v3.1.0</span>
             <span id="overall-badge" class="badge info">初始化中...</span>
           </h1>
           <p id="overall-summary">正在执行五步全链路体检与双视角 IP 检测...</p>
@@ -264,9 +338,9 @@
     </div>
 
     <div id="guard-paused-banner" class="paused-banner">
-      <div style="flex:1;min-width:240px;">
+      <div style="flex:1;min-width:0;">
         <div style="font-size:14px;font-weight:700;color:#fcd34d;margin-bottom:4px;">⏸️ AI 保安已整体停止运行（安全让路模式）</div>
-        <div style="font-size:12.5px;color:#fde68a;">后台巡检、自动自愈与 Antigravity 看门狗已全部停摆；若已释放代理，现在可放心打开「阿里加速」等备用客户端。切回前请先断开并退出备用客户端，再点右侧一键恢复。</div>
+        <div style="font-size:12.5px;color:#fde68a;">后台巡检、自动自愈与 Antigravity 看门狗已全部停摆；若已释放代理，现在可放心打开其他代理/加速客户端。切回前请先断开并退出备用客户端，再点右侧一键恢复。</div>
       </div>
       <button class="btn primary" onclick="resumeGuard(true)">▶️ 一键恢复 AI 保安与 Clash 运行</button>
     </div>
@@ -283,21 +357,47 @@
 
     <section id="tab-overview" class="tab-pane active">
       <div class="pipeline" id="pipeline"></div>
-      <div class="panel" id="ag-watchdog-panel" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:14px 18px;">
-        <div style="min-width:240px;flex:1;">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <strong style="font-size:14px;">🛡️ Antigravity 静默防空转守护</strong>
-            <span class="badge ok" id="ag-wd-badge">巡检中</span>
-            <span class="pipe-metric" id="ag-wd-counter" style="margin-bottom:0;">近 7 分钟断流：0 / 4 次</span>
+      <div class="panel" id="ag-watchdog-panel" style="padding:14px 18px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div style="min-width:0;flex:1 1 260px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:14px;">🛡️ Antigravity 静默防空转守护</strong>
+              <span class="badge ok" id="ag-wd-badge">巡检中</span>
+              <span class="pipe-metric" id="ag-wd-counter" style="margin-bottom:0;">近 7 分钟断流：0 / 4 次</span>
+            </div>
+            <div class="muted" id="ag-wd-meta" style="font-size:12px;margin-top:6px;">
+              宽容高阈值静默恢复：7 分钟内 ≥ 4 次断流才自动切 Clash Verge 最优节点（不弹窗打扰）
+            </div>
           </div>
-          <div class="muted" id="ag-wd-meta" style="font-size:12px;margin-top:6px;">
-            宽容高阈值静默恢复：7 分钟内 ≥ 4 次断流才自动切 Clash Verge 最优节点（不弹窗打扰）
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button class="btn sm" id="btn-ag-diagnose" onclick="runAntigravityDiagnose(true)">🔬 4 层诊断</button>
+            <button class="btn sm" onclick="flushConnections()">🧹 清残留连接</button>
+            <button class="btn sm primary" id="btn-ag-recover" onclick="triggerAntigravityRecover()">⚡ 立即帮 Antigravity 换节点</button>
           </div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <button class="btn sm" onclick="flushConnections()">🧹 清残留连接</button>
-          <button class="btn sm primary" id="btn-ag-recover" onclick="triggerAntigravityRecover()">⚡ 立即帮 Antigravity 换节点</button>
+
+        <div class="quota-strip" id="overview-quota-bar" onclick="switchTab('guard')" title="点击跳转外出托管 &amp; 飞书查看 5h / 周额度明细与燃速预警">
+          <div class="quota-strip-pills">
+            <strong style="font-size:12.5px;">📊 0-Token 额度速览</strong>
+            <span class="badge info" id="ov-quota-badge">读取中...</span>
+            <span class="pipe-metric" id="ov-quota-gemini" style="margin-bottom:0;">G: 5h -- / 周 --</span>
+            <span class="pipe-metric" id="ov-quota-claude" style="margin-bottom:0;">C: 5h -- / 周 --</span>
+          </div>
+          <span class="quota-strip-link" style="color:#60a5fa;font-size:12px;font-weight:600;white-space:nowrap;">瓶颈与燃速明细 ›</span>
         </div>
+
+        <details class="diag-drawer" id="ag-diagnose-details">
+          <summary>
+            <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>🩺 4 层卡死点对点诊断（L1 长流 / L2 假死 / L3 基础网 / L4 大媒体膨胀）</span>
+              <span class="badge info" id="ag-diag-layer-badge">待诊断</span>
+            </span>
+            <span class="muted">展开 / 收起</span>
+          </summary>
+          <div id="ag-diagnose-body" style="margin-top:8px;">
+            <div class="muted">点击上方「🔬 4 层诊断」或「🔍 全面体检」即可检测 Antigravity 协议、隔离家族、错误分类与最大上传量。</div>
+          </div>
+        </details>
       </div>
       <div class="grid-2">
         <div class="panel">
@@ -450,19 +550,21 @@
             <span>🔎 DNS 真实解析防泄露透视</span>
             <span class="muted">一眼看清国内域名有没有被 Fake-IP (198.18.x) 劫持</span>
           </h2>
-          <table>
-            <thead>
-              <tr><th>检测目标</th><th>域名</th><th>实际解析 IP</th><th>状态判断</th></tr>
-            </thead>
-            <tbody id="dns-rows"></tbody>
-          </table>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>检测目标</th><th>域名</th><th>实际解析 IP</th><th>状态判断</th></tr>
+              </thead>
+              <tbody id="dns-rows"></tbody>
+            </table>
+          </div>
         </div>
         <div class="panel">
           <h2>
             <span>🕒 出口 IP 变更历史记录</span>
             <span class="muted">自动持久化，重启不丢失</span>
           </h2>
-          <div style="max-height:280px;overflow-y:auto;">
+          <div class="table-wrap" style="max-height:280px;overflow-y:auto;">
             <table>
               <thead>
                 <tr><th>时间</th><th>地区</th><th>出口 IP / 运营商</th><th>评级</th></tr>
@@ -485,7 +587,7 @@
       <div class="panel">
         <h2><span>➕ 添加自定义检测网站</span></h2>
         <div class="field-row">
-          <input id="site-name" placeholder="名称，如：学校教务处 / HuggingFace" />
+          <input id="site-name" placeholder="名称，如：公司内网 / 高校门户 / HuggingFace" />
           <input id="site-url" placeholder="网址，如：https://huggingface.co" />
           <select id="site-mode" style="max-width:160px;">
             <option value="proxy">走代理检测</option>
@@ -534,11 +636,11 @@
         </div>
         <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;font-size:12.5px;">
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-            <input id="cfg-strict-wl" type="checkbox" style="flex:0;min-width:auto;" onchange="toggleStrictWhitelist(this.checked)" />
+            <input id="cfg-strict-wl" type="checkbox" onchange="toggleStrictWhitelist(this.checked)" />
             严格白名单模式（自动自愈只切白名单内节点）
           </label>
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-            <input id="cfg-manual-lock" type="checkbox" style="flex:0;min-width:auto;" onchange="setAutoSwitch(!this.checked)" />
+            <input id="cfg-manual-lock" type="checkbox" onchange="setAutoSwitch(!this.checked)" />
             🔒 手动锁定模式（只巡检监控，禁止自动换线）
           </label>
         </div>
@@ -595,9 +697,9 @@
               <input id="imp-sub-url" placeholder="https://... 订阅链接" />
               <button class="btn sm primary" onclick="importSubUrl()">拉取导入</button>
             </div>
-            <div style="margin-bottom:6px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="margin-bottom:6px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
               <span class="muted">或上传 / 粘贴本地 Clash `.yaml`：</span>
-              <input type="file" id="imp-yaml-file" accept=".yaml,.yml,.txt" style="max-width:200px;padding:4px 6px;font-size:11px;" onchange="readFileInto('imp-yaml-file','imp-yaml-text')" />
+              <input type="file" id="imp-yaml-file" accept=".yaml,.yml,.txt" style="max-width:100%;" onchange="readFileInto('imp-yaml-file','imp-yaml-text')" />
             </div>
             <textarea id="imp-yaml-text" placeholder="粘贴包含 proxies: 列表的 Clash YAML..."></textarea>
             <div style="margin-top:8px;display:flex;justify-content:flex-end;">
@@ -606,14 +708,14 @@
           </div>
           <div class="finding" style="margin-bottom:0;">
             <div class="finding-title">✅ 导入节点白名单 / Google 审计 JSON</div>
-            <div style="margin-bottom:6px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="margin-bottom:6px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
               <span class="muted">支持 `good_names.json`、审计 `audit.json` 或每行一个节点名</span>
-              <input type="file" id="imp-wl-file" accept=".json,.txt" style="max-width:200px;padding:4px 6px;font-size:11px;" onchange="readFileInto('imp-wl-file','imp-wl-text')" />
+              <input type="file" id="imp-wl-file" accept=".json,.txt" style="max-width:100%;" onchange="readFileInto('imp-wl-file','imp-wl-text')" />
             </div>
-            <textarea id="imp-wl-text" placeholder='["🇸🇬 新加坡 · 优化 · AnyTLS", "🇯🇵 东京 · 15 · AnyTLS"] 或每行一个节点名'></textarea>
+            <textarea id="imp-wl-text" placeholder='["SG-Node-01 AnyTLS", "JP-Node-02 AnyTLS"] 或每行一个节点名'></textarea>
             <div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
               <label style="font-size:12px;display:flex;align-items:center;gap:5px;cursor:pointer;">
-                <input id="imp-wl-sync" type="checkbox" checked style="flex:0;min-width:auto;" />
+                <input id="imp-wl-sync" type="checkbox" checked />
                 导入后立即同步 Script.js 并热重载 Clash
               </label>
               <button class="btn sm primary" onclick="importWhitelist()">导入白名单</button>
@@ -631,7 +733,7 @@
           <div>
             <div class="muted" style="margin-bottom:6px;">🇨🇳 自定义强制直连域名（DIRECT）</div>
             <div class="field-row" style="margin-bottom:8px;">
-              <input id="add-direct-domain" placeholder="如：example.cn 或 jwc.xxx.edu.cn" onkeydown="if(event.key==='Enter')addCustomDomain('direct')" />
+              <input id="add-direct-domain" placeholder="如：example.cn 或 intranet.example.com" onkeydown="if(event.key==='Enter')addCustomDomain('direct')" />
               <button class="btn sm" onclick="addCustomDomain('direct')">+ 添加</button>
             </div>
             <div class="tag-list" id="direct-domain-tags"></div>
@@ -680,7 +782,7 @@
           </div>
           <div class="export-card">
             <strong>✅ 统一白名单 JSON</strong>
-            <div class="muted"><code>good_names.json</code><br/>2026-12-19 实测干净节点清单</div>
+            <div class="muted"><code>good_names.json</code><br/>AI 可用节点白名单清单</div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <a class="btn sm primary" href="/api/export/whitelist?download=1" style="text-decoration:none;">下载</a>
               <button class="btn sm" onclick="copyExport('whitelist','good_names.json')">复制</button>
@@ -712,7 +814,7 @@
           <button class="btn sm" onclick="loadConnections()">🔄 刷新实时连接</button>
         </h2>
         <div class="muted" style="margin-bottom:10px;">实时展示电脑上每个软件发出的连接实际命中了什么规则、走了 <code>DIRECT</code> 还是 <code>🎯 出海总控</code>，彻底告别黑盒。</div>
-        <div style="max-height:280px;overflow-y:auto;">
+        <div class="table-wrap" style="max-height:280px;overflow-y:auto;">
           <table>
             <thead>
               <tr><th>软件 / 进程</th><th>目标域名 / IP</th><th>命中规则</th><th>实际出口链</th></tr>
@@ -728,7 +830,7 @@
     <section id="tab-guard" class="tab-pane">
       <div class="panel">
         <h2>
-          <span>🛫 外出熄屏防休眠托管（插电放宿舍跑 AI）</span>
+          <span>🛫 外出熄屏防休眠托管（插电无人值守跑 AI）</span>
           <span class="badge info" id="out-status-badge">检测中...</span>
         </h2>
         <div class="kpi-grid-4">
@@ -754,11 +856,11 @@
           </div>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:14px;">
-          <select id="out-mode-sel" style="background:#0a1222;border:1px solid var(--border);color:var(--text);border-radius:9px;padding:9px 11px;font-size:13px;">
+          <select id="out-mode-sel" style="background:#0a1222;border:1px solid var(--border);color:var(--text);border-radius:9px;padding:9px 11px;font-size:13px;flex:1 1 240px;max-width:100%;">
             <option value="safe_screen_off">🌙 安全熄屏托管 (-is · 推荐：允许熄屏锁屏，后台全速跑代码/SSH/飞书)</option>
             <option value="gui_unlocked">🖥️ GUI 防锁亮屏 (-dims · 仅用于必须跑桌面模拟点击，防偷窥需注意)</option>
           </select>
-          <select id="out-dur-sel" style="background:#0a1222;border:1px solid var(--border);color:var(--text);border-radius:9px;padding:9px 11px;font-size:13px;">
+          <select id="out-dur-sel" style="background:#0a1222;border:1px solid var(--border);color:var(--text);border-radius:9px;padding:9px 11px;font-size:13px;flex:0 1 160px;max-width:100%;">
             <option value="120">2 小时</option>
             <option value="240" selected>4 小时</option>
             <option value="480">8 小时</option>
@@ -778,20 +880,23 @@
         </details>
       </div>
 
-      <div class="panel" id="ag-quota-panel" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:13px 18px;">
-        <div style="min-width:240px;flex:1;">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <strong style="font-size:14px;">📊 Antigravity 实时额度（0 Token）</strong>
+      <div class="panel" id="ag-quota-panel" style="padding:15px 18px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;flex:1;">
+            <strong style="font-size:14.5px;">📊 Antigravity 实时额度与瓶颈诊断（0 Token）</strong>
             <span class="badge info" id="ag-quota-badge">读取中...</span>
-            <span class="pipe-metric" id="ag-quota-gemini" style="margin-bottom:0;">Gemini 周 -- · 5h --</span>
-            <span class="pipe-metric" id="ag-quota-claude" style="margin-bottom:0;">Claude/GPT 周 -- · 5h --</span>
+            <span class="pipe-metric" id="ag-quota-gemini" style="margin-bottom:0;">Gemini 5h -- · 周 --</span>
+            <span class="pipe-metric" id="ag-quota-claude" style="margin-bottom:0;">Claude/GPT 5h -- · 周 --</span>
           </div>
-          <div class="muted" id="ag-quota-meta" style="font-size:12px;margin-top:6px;">
-            通过本机 agy usage 直接读取，不消耗任何对话 Token
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button class="btn sm" id="btn-ag-quota-refresh" onclick="loadAntigravityQuota(true)">🔄 刷新额度</button>
           </div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <button class="btn sm" id="btn-ag-quota-refresh" onclick="loadAntigravityQuota(true)">🔄 刷新额度</button>
+        <div class="quota-grid" id="ag-quota-cards">
+          <div class="quota-card"><div class="muted">正在读取 Gemini / Claude 5h 与周额度明细...</div></div>
+        </div>
+        <div class="muted" id="ag-quota-meta" style="font-size:12px;margin-top:10px;">
+          通过本机 agy usage 直接读取，不消耗任何对话 Token
         </div>
       </div>
 
@@ -825,8 +930,23 @@
               </select>
             </div>
             <div class="field">
+              <label>cli:/深度: 强模型</label>
+              <select id="fs-agent-deep-model">
+                <option value="gemini-4-carbon-medium">Gemini 4 Carbon (Medium · 均衡推荐)</option>
+                <option value="gemini-4-carbon-high">Gemini 4 Carbon (High · 深入)</option>
+                <option value="gemini-4-neon-medium">Gemini 4 Neon (Medium · 旗舰推理)</option>
+                <option value="gemini-4-neon-high">Gemini 4 Neon (High · 强推理)</option>
+                <option value="gemini-4-neon-xhigh">Gemini 4 Neon (XHigh · 极限推理)</option>
+                <option value="gemini-4-hydrogen-medium">Gemini 4 Hydrogen (Medium · 快速省额)</option>
+                <option value="gemini-pro-orchestrator-neon">Orchestrator (Neon · 编排)</option>
+                <option value="claude-opus-5-5-medium">Claude Opus 5.5 (Medium)</option>
+                <option value="claude-opus-5-5-high">Claude Opus 5.5 (High)</option>
+                <option value="claude-sonnet-5-5-medium">Claude Sonnet 5.5 (Medium)</option>
+              </select>
+            </div>
+            <div class="field">
               <label>飞书自建应用 App ID</label>
-              <input id="fs-app-id" type="text" placeholder="cli_a7xxxxxxxxxx">
+              <input id="fs-app-id" type="text" placeholder="cli_your_app_id">
             </div>
             <div class="field">
               <label>App Secret（留空保持已存密钥）</label>
@@ -834,7 +954,7 @@
             </div>
             <div class="field">
               <label>白名单 Open ID（逗号分隔，防误控）</label>
-              <input id="fs-open-ids" type="text" placeholder="ou_xxxxxxxxxxxx">
+              <input id="fs-open-ids" type="text" placeholder="ou_your_open_id（留空保持已存）">
             </div>
             <div class="field">
               <label>主动告警推送 Chat/Open ID（选填）</label>
@@ -897,8 +1017,8 @@
             <div class="finding-detail">切到 Clash Verge Rev 并粘贴分流脚本后，保持顶部「自动自愈：已开启」。当 AI 专线连续失败达到阈值，本工具会自动对非香港节点测速并切换至最快节点。</div>
           </div>
           <div class="finding">
-            <div class="finding-title">4. 军训挂机自动化怎么联动？</div>
-            <div class="finding-detail">你的无人值守脚本 <code>ai-loop.sh</code> 已默认内置 <code>ai-net wait-healthy</code> 门禁：每次开跑和重试前先确认绿灯，断网就自动暂停等自愈恢复，绝不白白耗尽重试次数。</div>
+            <div class="finding-title">4. 长时间无人值守脚本怎么联动？</div>
+            <div class="finding-detail">无人值守脚本 <code>ai-loop.sh</code> 可内置 <code>ai-net wait-healthy</code> 门禁：每次开跑和重试前先确认绿灯，断网就自动暂停等自愈恢复，绝不白白耗尽重试次数。</div>
           </div>
         </div>
       </div>
@@ -1277,10 +1397,17 @@
           pBtn.textContent = '⏹ 停止整体运行';
         }
       }
+      if (data.version) {
+        const verEl = document.getElementById('app-version-title');
+        if (verEl) verEl.textContent = `AI NetGuard v${data.version}`;
+      }
+      if (data.antigravity_quota) {
+        renderAntigravityQuota(data.antigravity_quota);
+      }
       if (isPaused) {
         badge.className = 'badge warn';
         badge.textContent = '⏸️ 已暂停让路';
-        document.getElementById('overall-summary').textContent = '已停止整体守护并释放代理环境，可安全使用「阿里加速」等备用客户端。';
+        document.getElementById('overall-summary').textContent = '已停止整体守护并释放代理环境，可安全使用其他代理/加速客户端。';
       } else {
         badge.className = `badge ${r.overall_status}`;
         badge.textContent = statusText(r.overall_status);
@@ -1371,7 +1498,11 @@
         : (m.error || '未检测到 Clash/Mihomo 控制端口');
 
       if (document.activeElement.id !== 'cfg-api') document.getElementById('cfg-api').value = data.config.mihomo_api || '';
-      if (document.activeElement.id !== 'cfg-secret') document.getElementById('cfg-secret').value = data.config.mihomo_secret || '';
+      const secInp = document.getElementById('cfg-secret');
+      if (secInp && document.activeElement.id !== 'cfg-secret') {
+        secInp.value = '';
+        secInp.placeholder = data.config.has_mihomo_secret ? '已保存密钥（留空保持不变）' : 'API 密钥（无则留空）';
+      }
       if (document.activeElement.id !== 'cfg-fail-th') document.getElementById('cfg-fail-th').value = data.config.fail_threshold ?? 5;
       if (document.activeElement.id !== 'cfg-interval') document.getElementById('cfg-interval').value = data.config.check_interval_sec ?? 30;
       if (document.activeElement.id !== 'cfg-cooldown-min') document.getElementById('cfg-cooldown-min').value = Math.max(1, Math.round((data.config.heal_cooldown_sec ?? 1800) / 60));
@@ -1425,6 +1556,7 @@
       try {
         const res = await fetch('/api/check', { method: 'POST' });
         render(await res.json());
+        runAntigravityDiagnose(false);
         showToast('✅ 五步全链路体检完成');
       } finally {
         btn.disabled = false; btn.textContent = '🔍 全面体检';
@@ -1502,16 +1634,17 @@
       const max_heals_per_day = parseInt(document.getElementById('cfg-max-day').value, 10) || 5;
       const payload = {
         mihomo_api,
-        mihomo_secret,
         fail_threshold,
         check_interval_sec,
         heal_cooldown_sec,
         max_heals_per_hour,
         max_heals_per_day
       };
+      if (mihomo_secret) payload.mihomo_secret = mihomo_secret;
       const res = await fetch('/api/config', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
       });
+      document.getElementById('cfg-secret').value = '';
       render(await res.json());
       await runCheck();
       showToast('✅ 配置已保存并重新探测');
@@ -1631,12 +1764,110 @@
       return parts.join(' · ') || `${label} 暂无数据`;
     }
 
+    function _quotaSeverityClass(sev, pct) {
+      if (sev === 'critical') return 'critical';
+      if (sev === 'warn') return 'warn';
+      if (typeof pct === 'number') {
+        if (pct <= 15) return 'critical';
+        if (pct < 35) return 'warn';
+      }
+      return 'ok';
+    }
+
+    function _bottleneckBadgeHtml(bn) {
+      if (!bn || !bn.binding_window || bn.binding_window === 'unknown') {
+        return '<span class="badge info">待采样</span>';
+      }
+      const cls = bn.severity === 'critical' ? 'fail' : (bn.severity === 'warn' ? 'warn' : 'ok');
+      const map = {
+        five_hour: '瓶颈：5h 窗口',
+        weekly: '瓶颈：周额度',
+        balanced: '双窗均衡'
+      };
+      return `<span class="badge ${cls}">${escapeHtml(map[bn.binding_window] || bn.binding_window)}</span>`;
+    }
+
+    function _renderQuotaBucketRow(title, slot, isBinding) {
+      if (!slot || slot.remaining_pct === null || slot.remaining_pct === undefined) {
+        return `
+          <div class="quota-bucket">
+            <div class="quota-bucket-top">
+              <span>${escapeHtml(title)}</span>
+              <span class="muted">暂无数据</span>
+            </div>
+            <div class="quota-track"><div class="quota-fill ok" style="width:0%;"></div></div>
+          </div>`;
+      }
+      const pct = Math.max(0, Math.min(100, Number(slot.remaining_pct)));
+      const fillCls = slot.will_cap_before_reset
+        ? 'critical'
+        : _quotaSeverityClass(pct <= 15 ? 'critical' : (pct < 35 ? 'warn' : 'ok'), pct);
+      const resetIn = slot.reset_in_display ? (slot.reset_in_display === '即将重置' ? '即将重置' : `距重置 ${slot.reset_in_display}`) : '';
+      const resetAt = slot.reset_display || slot.reset_at || '';
+      const resetMeta = [resetIn, resetAt].filter(Boolean).join(' · ');
+      const pinTag = isBinding ? ' <span class="badge warn" style="padding:1px 6px;font-size:10.5px;">紧瓶口</span>' : '';
+      const capTag = slot.will_cap_before_reset ? ' <span class="badge fail" style="padding:1px 6px;font-size:10.5px;">预计触顶</span>' : '';
+      return `
+        <div class="quota-bucket">
+          <div class="quota-bucket-top">
+            <span><strong>${escapeHtml(title)}</strong>${pinTag}${capTag}</span>
+            <span class="quota-pct">${escapeHtml(slot.remaining_pct)}%</span>
+          </div>
+          <div class="quota-track"><div class="quota-fill ${fillCls}" style="width:${pct}%;"></div></div>
+          <div class="muted" style="font-size:11.5px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span>${escapeHtml(resetMeta || '未标注重置时间')}</span>
+            <span>${
+              typeof slot.burn_rate_pct_per_hour === 'number'
+                ? (slot.burn_rate_pct_per_hour > 0
+                    ? `燃速 ${slot.burn_rate_pct_per_hour.toFixed(1)}%/h${slot.eta_to_zero_display ? ' · 约 ' + slot.eta_to_zero_display + ' 耗尽' : ''}`
+                    : '近期无消耗')
+                : `采样积累中 (${slot.sample_count || 1} 点)`
+            }</span>
+          </div>
+        </div>`;
+    }
+
+    function _renderQuotaFamilyCard(title, group) {
+      const g = group || {};
+      const bn = g.bottleneck || {};
+      const sev = bn.severity || 'ok';
+      const bw = bn.binding_window || '';
+      const burnCls = sev === 'critical' ? 'critical' : (sev === 'warn' ? 'warn' : '');
+      const summary = bn.summary || '通过本机 agy usage 直接读取（0 Token）';
+      return `
+        <div class="quota-card ${sev === 'critical' ? 'critical' : (sev === 'warn' ? 'warn' : '')}">
+          <div class="quota-card-head">
+            <span class="quota-card-title">${escapeHtml(title)}</span>
+            ${_bottleneckBadgeHtml(bn)}
+          </div>
+          ${_renderQuotaBucketRow('5h 短期窗口', g.five_hour, bw === 'five_hour')}
+          ${_renderQuotaBucketRow('周累计额度', g.weekly, bw === 'weekly')}
+          <div class="quota-burn ${burnCls}">${escapeHtml(summary)}</div>
+        </div>`;
+    }
+
+    function _fmtCompactFamily(prefix, group) {
+      const g = group || {};
+      const fh = g.five_hour;
+      const wk = g.weekly;
+      const bn = g.bottleneck || {};
+      const fhFlag = (bn.binding_window === 'five_hour' && (bn.severity === 'warn' || bn.severity === 'critical')) ? '⚠' : '';
+      const wkFlag = (bn.binding_window === 'weekly' && (bn.severity === 'warn' || bn.severity === 'critical')) ? '⚠' : '';
+      const fhTxt = `${_fmtQuotaPct(fh)}${fhFlag}${fh?.reset_in_display ? '(' + fh.reset_in_display + ')' : ''}`;
+      const wkTxt = `${_fmtQuotaPct(wk)}${wkFlag}`;
+      return `${prefix}: 5h ${fhTxt} / 周 ${wkTxt}`;
+    }
+
     function renderAntigravityQuota(q) {
       const badge = document.getElementById('ag-quota-badge');
       const gEl = document.getElementById('ag-quota-gemini');
       const cEl = document.getElementById('ag-quota-claude');
+      const cardsEl = document.getElementById('ag-quota-cards');
       const meta = document.getElementById('ag-quota-meta');
-      if (!badge || !gEl || !cEl || !meta || !q) return;
+      const ovBadge = document.getElementById('ov-quota-badge');
+      const ovG = document.getElementById('ov-quota-gemini');
+      const ovC = document.getElementById('ov-quota-claude');
+      if (!q) return;
 
       if (!q.ok) {
         const statusMap = {
@@ -1647,41 +1878,166 @@
           network_error: ['warn', '请求失败']
         };
         const [cls, label] = statusMap[q.status] || ['warn', '查询失败'];
-        badge.className = `badge ${cls}`;
-        badge.textContent = label;
-        gEl.textContent = 'Gemini 周 -- · 5h --';
-        cEl.textContent = 'Claude/GPT 周 -- · 5h --';
-        gEl.title = '';
-        cEl.title = '';
-        meta.textContent = q.error || '未能读取 Antigravity 额度，请确认 agy 已登录且网络正常';
+        if (badge) { badge.className = `badge ${cls}`; badge.textContent = label; }
+        if (ovBadge) { ovBadge.className = `badge ${cls}`; ovBadge.textContent = label; }
+        if (gEl) { gEl.textContent = 'Gemini 5h -- · 周 --'; gEl.title = ''; }
+        if (cEl) { cEl.textContent = 'Claude/GPT 5h -- · 周 --'; cEl.title = ''; }
+        if (ovG) ovG.textContent = 'G: 5h -- / 周 --';
+        if (ovC) ovC.textContent = 'C: 5h -- / 周 --';
+        if (cardsEl) {
+          cardsEl.innerHTML = `<div class="quota-card" style="grid-column:1/-1;"><div class="muted">${escapeHtml(q.error || '未能读取 Antigravity 额度，请确认 agy 已登录且网络正常')}</div></div>`;
+        }
+        if (meta) meta.textContent = q.error || '未能读取 Antigravity 额度，请确认 agy 已登录且网络正常';
         return;
-      }
-
-      const minPct = typeof q.min_remaining_pct === 'number' ? q.min_remaining_pct : null;
-      if (minPct !== null && minPct < 10) {
-        badge.className = 'badge fail';
-        badge.textContent = `额度告急 (${minPct}%)`;
-      } else if (minPct !== null && minPct < 30) {
-        badge.className = 'badge warn';
-        badge.textContent = `额度偏低 (${minPct}%)`;
-      } else {
-        badge.className = 'badge ok';
-        badge.textContent = minPct !== null ? `额度充裕 (最低 ${minPct}%)` : '读取正常';
       }
 
       const g = q.gemini || {};
       const c = q.claude_gpt || {};
-      gEl.textContent = `Gemini 周 ${_fmtQuotaPct(g.weekly)} · 5h ${_fmtQuotaPct(g.five_hour)}`;
-      cEl.textContent = `Claude/GPT 周 ${_fmtQuotaPct(c.weekly)} · 5h ${_fmtQuotaPct(c.five_hour)}`;
-      gEl.title = _fmtQuotaTip('Gemini', g);
-      cEl.title = _fmtQuotaTip('Claude/GPT', c);
+      const minPct = typeof q.min_remaining_pct === 'number' ? q.min_remaining_pct : null;
+      const overallSev = q.overall_severity || (minPct !== null && minPct <= 15 ? 'critical' : (minPct !== null && minPct < 35 ? 'warn' : 'ok'));
+
+      let badgeCls = 'ok';
+      let badgeTxt = minPct !== null ? `双家族健康 (最低 ${minPct}%)` : '读取正常';
+      if (overallSev === 'critical') {
+        badgeCls = 'fail';
+        badgeTxt = minPct !== null ? `瓶口告急 (最低 ${minPct}%)` : '额度告急';
+      } else if (overallSev === 'warn') {
+        badgeCls = 'warn';
+        const cBn = c.bottleneck?.binding_window === 'five_hour' && c.bottleneck?.severity !== 'ok';
+        const gBn = g.bottleneck?.binding_window === 'five_hour' && g.bottleneck?.severity !== 'ok';
+        if (cBn) badgeTxt = `Claude 5h 受限 (${_fmtQuotaPct(c.five_hour)})`;
+        else if (gBn) badgeTxt = `Gemini 5h 受限 (${_fmtQuotaPct(g.five_hour)})`;
+        else badgeTxt = minPct !== null ? `关注瓶颈 (最低 ${minPct}%)` : '额度偏紧';
+      }
+
+      if (badge) { badge.className = `badge ${badgeCls}`; badge.textContent = badgeTxt; }
+      if (ovBadge) { ovBadge.className = `badge ${badgeCls}`; ovBadge.textContent = badgeTxt; }
+
+      if (gEl) {
+        gEl.textContent = `Gemini 5h ${_fmtQuotaPct(g.five_hour)} · 周 ${_fmtQuotaPct(g.weekly)}`;
+        gEl.title = _fmtQuotaTip('Gemini', g);
+      }
+      if (cEl) {
+        cEl.textContent = `Claude/GPT 5h ${_fmtQuotaPct(c.five_hour)} · 周 ${_fmtQuotaPct(c.weekly)}`;
+        cEl.title = _fmtQuotaTip('Claude/GPT', c);
+      }
+      if (ovG) ovG.textContent = _fmtCompactFamily('G', g);
+      if (ovC) ovC.textContent = _fmtCompactFamily('C', c);
+
+      if (cardsEl) {
+        cardsEl.innerHTML =
+          _renderQuotaFamilyCard('✨ Gemini Models', g) +
+          _renderQuotaFamilyCard('🤖 Claude / GPT Models', c);
+      }
 
       const resetParts = [];
       if (g.five_hour?.reset_display) resetParts.push(`Gemini 5h重置 ${g.five_hour.reset_display}`);
       if (g.weekly?.reset_display) resetParts.push(`Gemini 周重置 ${g.weekly.reset_display}`);
       if (c.five_hour?.reset_display) resetParts.push(`Claude 5h重置 ${c.five_hour.reset_display}`);
+      if (c.weekly?.reset_display) resetParts.push(`Claude 周重置 ${c.weekly.reset_display}`);
       if (q.checked_at) resetParts.push(`更新 ${q.checked_at}${q.cached ? '（缓存）' : ''}`);
-      meta.textContent = resetParts.join(' · ') || '通过本机 agy usage 直接读取（0 Token）';
+      if (meta) meta.textContent = resetParts.join(' · ') || '通过本机 agy usage 直接读取（0 Token）';
+    }
+
+    function renderAntigravityDiagnose(d) {
+      const badge = document.getElementById('ag-diag-layer-badge');
+      const body = document.getElementById('ag-diagnose-body');
+      if (!badge || !body || !d) return;
+
+      const layerMap = {
+        ok: ['ok', 'OK 四层健康'],
+        layer1_proxy_stream: ['warn', 'L1 长流降级'],
+        layer2_compact_or_zombie: ['warn', 'L2 会话假死'],
+        layer3_base_net_or_proxy_cfg: ['fail', 'L3 基础网/代理配置'],
+        layer4_media_bloat: ['fail', 'L4 大媒体膨胀']
+      };
+      const [cls, label] = layerMap[d.diagnosis_layer] || ['info', d.diagnosis_layer || '未知'];
+      badge.className = `badge ${cls}`;
+      badge.textContent = label;
+
+      const ls = d.log_summary || {};
+      const eb = ls.error_breakdown || {};
+      const qFams = Array.isArray(d.quarantined_families) ? d.quarantined_families : [];
+      const uploadMb = typeof d.max_ag_upload_mb === 'number' ? d.max_ag_upload_mb : 0;
+      const uploadCls = uploadMb >= 50 ? 'fail' : (uploadMb >= 5 ? 'warn' : 'ok');
+      const eofTotal = (eb.unexpected_eof || 0) + (eb.post_eof || 0) + (eb.connection_reset_or_pipe || 0);
+      const proto = d.current_protocol || '未检测';
+
+      let actionCls = '';
+      let actionControl = '';
+      if (d.diagnosis_layer === 'layer1_proxy_stream') {
+        actionCls = 'warn';
+        actionControl = `<button class="btn sm primary" onclick="triggerAntigravityRecover()">⚡ 一键切换干净 AnyTLS 节点</button>`;
+      } else if (d.diagnosis_layer === 'layer3_base_net_or_proxy_cfg') {
+        actionCls = 'critical';
+        actionControl = `<button class="btn sm primary" onclick="flushConnections()">🧹 一键清残留连接</button>`;
+      } else if (d.diagnosis_layer === 'layer2_compact_or_zombie') {
+        actionCls = 'warn';
+        actionControl = `<span class="badge warn">原会话点 Stop → 发「继续」</span>`;
+      } else if (d.diagnosis_layer === 'layer4_media_bloat') {
+        actionCls = 'critical';
+        actionControl = `<span class="badge fail">⛔ 停止旧会话 · 新开干净对话接力</span>`;
+      } else {
+        actionControl = `<span class="badge ok">无需切线</span>`;
+      }
+
+      body.innerHTML = `
+        <div class="diag-grid">
+          <div class="diag-cell">
+            <div class="diag-cell-k">命中层级与当前协议</div>
+            <div class="diag-cell-v"><span class="badge ${cls}">${escapeHtml(label)}</span> · ${escapeHtml(proto)}</div>
+          </div>
+          <div class="diag-cell">
+            <div class="diag-cell-k">当前节点与出口</div>
+            <div class="diag-cell-v">${escapeHtml(d.current_node || '--')} (${escapeHtml(d.exit_country || '--')})</div>
+          </div>
+          <div class="diag-cell">
+            <div class="diag-cell-k">最大单连接上传量</div>
+            <div class="diag-cell-v" id="ag-diag-upload"><span class="badge ${uploadCls}">${uploadMb.toFixed(2)} MB</span>（活跃 ${Array.isArray(d.antigravity_connections) ? d.antigravity_connections.length : 0} 连接）</div>
+          </div>
+          <div class="diag-cell">
+            <div class="diag-cell-k">隔离中出口家族</div>
+            <div class="diag-cell-v">${qFams.length ? escapeHtml(qFams.join('、')) : '无'}</div>
+          </div>
+        </div>
+        <div class="diag-pills">
+          <span class="badge ${(eb.tls_bad_record_mac || 0) > 0 ? 'warn' : 'info'}">TLS MAC: ${eb.tls_bad_record_mac || 0}</span>
+          <span class="badge ${eofTotal > 0 ? 'warn' : 'info'}">EOF/断连: ${eofTotal}</span>
+          <span class="badge ${(ls.oauth_error_count || 0) > 0 ? 'warn' : 'info'}">OAuth: ${ls.oauth_error_count || 0}</span>
+          <span class="badge ${(ls.cn_hit_count || 0) > 0 ? 'fail' : 'info'}">CN 判区: ${ls.cn_hit_count || 0}</span>
+          <span class="badge ${(ls.stream_idle_timeout_count || 0) > 0 ? 'fail' : 'info'}">Idle Timeout: ${ls.stream_idle_timeout_count || 0}</span>
+          <span class="badge info">重启续跑: ${ls.resumed_conversations_events || 0}</span>
+        </div>
+        <div class="diag-action-box ${actionCls}">
+          <div style="flex:1;min-width:0;">${escapeHtml(d.recommended_action || '')}</div>
+          <div>${actionControl}</div>
+        </div>`;
+    }
+
+    async function runAntigravityDiagnose(userTriggered) {
+      const btn = document.getElementById('btn-ag-diagnose');
+      if (userTriggered && btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ 诊断中...';
+      }
+      try {
+        const res = await fetch('/api/antigravity/diagnose');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        renderAntigravityDiagnose(data);
+        const det = document.getElementById('ag-diagnose-details');
+        if (det && (userTriggered || data.diagnosis_layer !== 'ok')) {
+          det.open = true;
+        }
+        if (userTriggered) showToast('✅ 4 层 Antigravity 诊断完成');
+      } catch (e) {
+        if (userTriggered) showToast('4 层诊断失败：' + (e?.message || '网络异常'));
+      } finally {
+        if (userTriggered && btn) {
+          btn.disabled = false;
+          btn.textContent = '🔬 4 层诊断';
+        }
+      }
     }
 
     async function loadAntigravityQuota(forceRefresh) {
@@ -1757,27 +2113,42 @@
         fBadge.className = `badge ${fs.connected ? 'ok' : (fs.enabled ? 'warn' : 'info')}`;
         fBadge.textContent = fs.connected ? `WebSocket 已在线 · ${fs.machine_name || ''}` : (fs.enabled ? '重连/等待凭证' : '未启用');
         const agyTxt = fs.agy_available ? `agy CLI 已就绪(${fs.agy_bin_preview || 'agy'})` : '未检测到 agy CLI';
+        const wlMasked = Array.isArray(fs.allowed_open_ids_masked) ? fs.allowed_open_ids_masked : [];
+        const wlTxt = wlMasked.length ? ` · 白名单: ${wlMasked.join(', ')}` : ' · 白名单: 未绑定';
         const lastAg = fs.last_agent_result ? ` · 上次Agent: ${fs.last_agent_result.ok ? '成功' : '失败'}(${fs.last_agent_result.duration_sec}s)` : '';
         const activeAg = fs.active_task ? ` · 执行中(${fs.active_task.elapsed_sec}s)` : '';
-        fMeta.textContent = `SDK: ${fs.sdk_installed ? 'lark-oapi 已就绪' : '未安装'} · ${agyTxt} · App ID: ${fs.app_id_preview || '未填'} · 密钥: ${fs.has_secret ? '已保存' : '未填'}${activeAg}${lastAg}${fs.last_error ? ' · ' + fs.last_error : ''}`;
+        fMeta.textContent = `SDK: ${fs.sdk_installed ? 'lark-oapi 已就绪' : '未安装'} · ${agyTxt} · App ID: ${fs.app_id_preview || '未填'} · 密钥: ${fs.has_secret ? '已保存' : '未填'}${wlTxt}${activeAg}${lastAg}${fs.last_error ? ' · ' + fs.last_error : ''}`;
         if (document.activeElement.id !== 'fs-machine-name' && fs.machine_name) {
           document.getElementById('fs-machine-name').value = fs.machine_name;
         }
-        if (document.activeElement.id !== 'fs-agent-model' && fs.agent_model) {
-          const sel = document.getElementById('fs-agent-model');
-          if (!Array.from(sel.options).some(opt => opt.value === fs.agent_model)) {
+        const _syncModelSel = (elId, val) => {
+          if (document.activeElement.id === elId || !val) return;
+          const sel = document.getElementById(elId);
+          if (!sel) return;
+          if (!Array.from(sel.options).some(opt => opt.value === val)) {
             const extra = document.createElement('option');
-            extra.value = fs.agent_model;
-            extra.textContent = `${fs.agent_model} (自定义)`;
+            extra.value = val;
+            extra.textContent = `${val} (自定义)`;
             sel.appendChild(extra);
           }
-          sel.value = fs.agent_model;
+          sel.value = val;
+        };
+        _syncModelSel('fs-agent-model', fs.agent_model);
+        _syncModelSel('fs-agent-deep-model', fs.agent_deep_model);
+
+        const openIdsEl = document.getElementById('fs-open-ids');
+        if (openIdsEl && document.activeElement.id !== 'fs-open-ids') {
+          openIdsEl.value = '';
+          openIdsEl.placeholder = wlMasked.length
+            ? `已绑定：${wlMasked.join(', ')}（留空保持不变，输入新值覆盖）`
+            : 'ou_your_open_id（留空保持已存）';
         }
-        if (document.activeElement.id !== 'fs-open-ids' && Array.isArray(fs.allowed_open_ids) && fs.allowed_open_ids.length) {
-          document.getElementById('fs-open-ids').value = fs.allowed_open_ids.join(', ');
-        }
-        if (document.activeElement.id !== 'fs-notify-id' && fs.notify_chat_id) {
-          document.getElementById('fs-notify-id').value = fs.notify_chat_id;
+        const notifyEl = document.getElementById('fs-notify-id');
+        if (notifyEl && document.activeElement.id !== 'fs-notify-id') {
+          notifyEl.value = '';
+          notifyEl.placeholder = fs.notify_chat_id_masked
+            ? `已设置：${fs.notify_chat_id_masked}（留空保持不变）`
+            : '留空默认推给首个白名单 Open ID';
         }
         document.getElementById('fs-enabled').checked = !!fs.enabled;
         document.getElementById('fs-agent-enabled').checked = fs.agent_enabled !== false;
@@ -1789,7 +2160,8 @@
           const showBind = !!(fs.last_sender_open_id && !wl.includes(fs.last_sender_open_id));
           bindBtn.style.display = showBind ? 'inline-flex' : 'none';
           if (showBind) {
-            bindBtn.textContent = `🔒 绑定发信人 (${fs.last_sender_open_id.slice(0, 8)}…)`;
+            const maskedSender = fs.last_sender_open_id_masked || (fs.last_sender_open_id.slice(0, 8) + '…');
+            bindBtn.textContent = `🔒 绑定发信人 (${maskedSender})`;
           }
         }
       }
@@ -1823,23 +2195,30 @@
     async function saveFeishuConfig() {
       const machine_name = document.getElementById('fs-machine-name').value.trim();
       const agent_model = document.getElementById('fs-agent-model').value;
+      const agent_deep_model = document.getElementById('fs-agent-deep-model')?.value;
       const app_id = document.getElementById('fs-app-id').value.trim();
       const app_secret = document.getElementById('fs-app-secret').value.trim();
       const openIdsRaw = document.getElementById('fs-open-ids').value.trim();
-      const allowed_open_ids = openIdsRaw ? openIdsRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
       const notify_chat_id = document.getElementById('fs-notify-id').value.trim();
       const enabled = document.getElementById('fs-enabled').checked;
       const agent_enabled = document.getElementById('fs-agent-enabled').checked;
       const allow_exec_mode = document.getElementById('fs-allow-exec').checked;
       const notify_on_alert = document.getElementById('fs-alert').checked;
-      const payload = { machine_name, agent_model, enabled, agent_enabled, allow_exec_mode, allowed_open_ids, notify_chat_id, notify_on_alert };
+      const payload = { machine_name, agent_model, enabled, agent_enabled, allow_exec_mode, notify_on_alert };
+      if (agent_deep_model) payload.agent_deep_model = agent_deep_model;
       if (app_id) payload.app_id = app_id;
       if (app_secret) payload.app_secret = app_secret;
+      if (openIdsRaw) {
+        payload.allowed_open_ids = openIdsRaw.split(',').map(s => s.trim()).filter(Boolean);
+      }
+      if (notify_chat_id) payload.notify_chat_id = notify_chat_id;
       const res = await fetch('/api/feishu/config', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
       });
       const st = await res.json();
       document.getElementById('fs-app-secret').value = '';
+      document.getElementById('fs-open-ids').value = '';
+      document.getElementById('fs-notify-id').value = '';
       loadOuting();
       showToast(st.connected ? '✅ 飞书智能体已连接在线' : '✅ 飞书配置已保存');
     }
@@ -2155,7 +2534,7 @@
         return resumeGuard(true);
       }
       const ok = window.confirm(
-        '确认停止 AI 保安整体运行吗？\n\n将执行：\n1. 暂停后台巡检、自动自愈与 Antigravity 看门狗\n2. 关闭 macOS 系统代理并清空代理环境变量\n3. 静默退出 Clash Verge\n\n之后可放心打开「阿里加速」等备用客户端；本网页会继续保留，随时可一键恢复。'
+        '确认停止 AI 保安整体运行吗？\n\n将执行：\n1. 暂停后台巡检、自动自愈与 Antigravity 看门狗\n2. 关闭 macOS 系统代理并清空代理环境变量\n3. 静默退出 Clash Verge\n\n之后可放心打开其他代理/加速客户端；本网页会继续保留，随时可一键恢复。'
       );
       if (!ok) return;
       return pauseGuard(true);
@@ -2492,7 +2871,10 @@
         const target = (hashTab && document.getElementById('tab-' + hashTab)) ? hashTab : saved;
         if (target && document.getElementById('tab-' + target)) switchTab(target);
       } catch (_) {}
-      refresh();
+      refresh().then(() => {
+        if (!currentState?.antigravity_quota) loadAntigravityQuota(false);
+        runAntigravityDiagnose(false);
+      });
       setInterval(() => {
         refresh();
       }, 15000);

@@ -17,13 +17,15 @@ from pathlib import Path
 import httpx
 import uvicorn
 
+from . import __version__
 from .config import get_state_dir, load_config
 from .diagnostics import DiagnosticReport, run_full_diagnostics
 from .mihomo import MihomoClient
 from .server import create_app, get_override_script_path
 from .speedtest import SpeedtestManager
 
-LAUNCHD_LABEL = "com.panyuanhao.ai-net-guard"
+DEFAULT_LAUNCHD_LABEL = "com.ainetguard.daemon"
+LAUNCHD_LABEL = os.environ.get("AI_NET_GUARD_LAUNCHD_LABEL", DEFAULT_LAUNCHD_LABEL)
 
 
 def _pid_file() -> Path:
@@ -35,7 +37,15 @@ def _log_file() -> Path:
 
 
 def _plist_path() -> Path:
-    return Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
+    agents_dir = Path.home() / "Library" / "LaunchAgents"
+    label = os.environ.get("AI_NET_GUARD_LAUNCHD_LABEL") or LAUNCHD_LABEL
+    primary = agents_dir / f"{label}.plist"
+    if primary.exists() or os.environ.get("AI_NET_GUARD_LAUNCHD_LABEL"):
+        return primary
+    if agents_dir.is_dir():
+        for legacy in sorted(agents_dir.glob("*.ai-net-guard.plist")):
+            return legacy
+    return primary
 
 
 def _is_dashboard_alive(port: int) -> bool:
@@ -51,7 +61,7 @@ def _print_report(report: DiagnosticReport) -> None:
         report.overall_status, report.overall_status
     )
     print("=" * 68)
-    print(f"  AI NetGuard v2.0 五步全链路网络体检报告  [{badge}]")
+    print(f"  AI NetGuard v{__version__} 五步全链路网络体检报告  [{badge}]")
     print(f"  检查时间: {report.timestamp}")
     print(f"  总结论  : {report.summary}")
     print("=" * 68)
