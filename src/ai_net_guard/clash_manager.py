@@ -27,7 +27,6 @@ from .config import (
     get_state_dir,
     load_allowed_nodes,
     save_allowed_nodes,
-    save_config,
 )
 from .mihomo import (
     HOME_RE,
@@ -43,6 +42,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 POOL_START_MARKER = "// <<AI_NET_GUARD_POOL_START>>"
 POOL_END_MARKER = "// <<AI_NET_GUARD_POOL_END>>"
+MANAGED_PARENTS_START = "// <<AI_NET_GUARD_MANAGED_PARENTS_START>>"
+MANAGED_PARENTS_END = "// <<AI_NET_GUARD_MANAGED_PARENTS_END>>"
 CUSTOM_DIRECT_START = "// <<AI_NET_GUARD_CUSTOM_DIRECT_START>>"
 CUSTOM_DIRECT_END = "// <<AI_NET_GUARD_CUSTOM_DIRECT_END>>"
 CUSTOM_PROXY_START = "// <<AI_NET_GUARD_CUSTOM_PROXY_START>>"
@@ -235,6 +236,16 @@ def _sha256_file(path: Path) -> str:
     if not path.is_file():
         return ""
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _sha256_script_normalized(path: Path) -> str:
+    """Hash a Clash override JS file while normalizing the local-only managedParents block."""
+    if not path.is_file():
+        return ""
+    text = path.read_text(encoding="utf-8")
+    if MANAGED_PARENTS_START in text and MANAGED_PARENTS_END in text:
+        text = _replace_marker_block(text, MANAGED_PARENTS_START, MANAGED_PARENTS_END, "")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _mask_url(url: str) -> str:
@@ -621,6 +632,8 @@ class ClashVergeManager:
         active_out = next((x for x in items_out if x["is_current"]), items_out[0] if items_out else None)
         repo_hash = _sha256_file(self.override_script_path)
         clash_hash = _sha256_file(self._clash_script_path())
+        repo_norm = _sha256_script_normalized(self.override_script_path)
+        clash_norm = _sha256_script_normalized(self._clash_script_path())
         return {
             "clash_dir": str(self.resolve_clash_dir()),
             "clash_dir_exists": self.resolve_clash_dir().is_dir(),
@@ -630,7 +643,7 @@ class ClashVergeManager:
             "override_script_path": str(self.override_script_path),
             "clash_script_path": str(self._clash_script_path()),
             "runtime_yaml_path": str(self._runtime_yaml_path()),
-            "scripts_in_sync": bool(repo_hash and clash_hash and repo_hash == clash_hash),
+            "scripts_in_sync": bool(repo_norm and clash_norm and repo_norm == clash_norm),
             "repo_script_sha": repo_hash[:12],
             "clash_script_sha": clash_hash[:12],
             "backups": self.list_backups()[:10],
@@ -776,7 +789,12 @@ class ClashVergeManager:
         custom_proxy = normalize_domain_list(
             self.config.custom_proxy_domains if custom_proxy_domains is None else custom_proxy_domains
         )
-        sub_direct_rules = [f"DOMAIN,{h},DIRECT" for h in self._subscription_direct_hosts()]
+        custom_direct_set = set(custom_direct)
+        sub_direct_rules = [
+            f"DOMAIN,{h},DIRECT"
+            for h in self._subscription_direct_hosts()
+            if h not in custom_direct_set
+        ]
         direct_rules = [
             *UNIFIED_DIRECT_RULES,
             *sub_direct_rules,
@@ -866,13 +884,34 @@ class ClashVergeManager:
             _format_rule_lines(proxy_list, MAIN_GROUP),
         )
 
+        # Keep tracked repo clash-ai-override.js strictly generic for managedParents;
+        # inject user-configured local managed_parent_groups ONLY into Clash Verge profiles/Script.js.
+        repo_content = content
+        if MANAGED_PARENTS_START in repo_content and MANAGED_PARENTS_END in repo_content:
+            default_parents_js = json.dumps(list(DEFAULT_MANAGED_PARENTS), ensure_ascii=False)
+            repo_content = _replace_marker_block(
+                repo_content,
+                MANAGED_PARENTS_START,
+                MANAGED_PARENTS_END,
+                f"  const managedParents = new Set({default_parents_js});",
+            )
+
         updated: list[str] = []
-        _atomic_write_text(self.override_script_path, content)
+        _atomic_write_text(self.override_script_path, repo_content)
         updated.append(str(self.override_script_path))
 
         clash_script = self._clash_script_path()
         if clash_script.parent.is_dir():
-            _atomic_write_text(clash_script, content)
+            clash_content = repo_content
+            if MANAGED_PARENTS_START in clash_content and MANAGED_PARENTS_END in clash_content:
+                local_parents_js = json.dumps(list(self._managed_parents()), ensure_ascii=False)
+                clash_content = _replace_marker_block(
+                    clash_content,
+                    MANAGED_PARENTS_START,
+                    MANAGED_PARENTS_END,
+                    f"  const managedParents = new Set({local_parents_js});",
+                )
+            _atomic_write_text(clash_script, clash_content)
             updated.append(str(clash_script))
         return updated
 
@@ -1089,12 +1128,9 @@ class ClashVergeManager:
             pdata["current"] = uid
         _atomic_write_text(self._profiles_yaml_path(), yaml.safe_dump(pdata, allow_unicode=True, sort_keys=False))
 
+        # Subscription host is dynamically extracted from profiles.yaml into runtime direct rules
+        # without persisting it into custom_direct_domains (prevents leaking provider domains into public exports/config).
         sub_host = extract_url_hostname(clean_url)
-        if sub_host:
-            merged_direct = normalize_domain_list([*self.config.custom_direct_domains, sub_host])
-            if merged_direct != self.config.custom_direct_domains:
-                self.config.custom_direct_domains = merged_direct
-                save_config(self.config)
 
         apply_res: dict[str, Any] = {"ok": True, "reload_ok": True, "message": "已导入订阅文件"}
         if activate:
@@ -1254,7 +1290,7 @@ class ClashVergeManager:
             ],
             "rules": [
                 *UNIFIED_DIRECT_RULES,
-                *[f"DOMAIN,{h},DIRECT" for h in self._subscription_direct_hosts()],
+                *[f"DOMAIN,{h},DIRECT" for h in self._subscription_direct_hosts() if h not in set(direct_list)],
                 *[f"DOMAIN-SUFFIX,{d},DIRECT" for d in direct_list],
                 *UNIFIED_PROXY_RULES,
                 *[f"DOMAIN-SUFFIX,{d},{MAIN_GROUP}" for d in proxy_list],
@@ -1302,8 +1338,10 @@ class ClashVergeManager:
                 continue
             rule_lines.append(r)
         if include_subscription_url:
+            direct_set = set(direct_list)
             for h in self._subscription_direct_hosts():
-                rule_lines.append(f"DOMAIN,{h},DIRECT")
+                if h not in direct_set:
+                    rule_lines.append(f"DOMAIN,{h},DIRECT")
         for d in direct_list:
             rule_lines.append(f"DOMAIN-SUFFIX,{d},DIRECT")
 

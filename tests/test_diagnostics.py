@@ -42,12 +42,12 @@ def test_parse_scutil_proxy_and_dns() -> None:
 
     dns_out = """
       nameserver[0] : 198.18.0.2
-      nameserver[0] : 202.192.72.36
-      nameserver[1] : 119.145.71.239
+      nameserver[0] : 223.5.5.5
+      nameserver[1] : 119.29.29.29
     """
     servers, fake_ip = parse_scutil_dns(dns_out)
     assert fake_ip is True
-    assert servers == ["198.18.0.2", "202.192.72.36", "119.145.71.239"]
+    assert servers == ["198.18.0.2", "223.5.5.5", "119.29.29.29"]
 
 
 def test_detect_proxy_processes() -> None:
@@ -95,7 +95,7 @@ def test_evaluate_ip_hopping_and_shadowrocket() -> None:
         running_apps=["Shadowrocket"],
         shadowrocket_active=True,
     )
-    exit_chk = ExitCheck(reachable=True, ip_1="60.71.147.142", ip_2="126.51.123.1", loc="JP", colo="NRT", ip_changed=True)
+    exit_chk = ExitCheck(reachable=True, ip_1="198.51.100.14", ip_2="203.0.113.21", loc="JP", colo="NRT", ip_changed=True)
     report = evaluate_report(state, exit_chk, _healthy_probes())
     assert report.overall_status == "degraded"
     assert report.cards["exit_stability"]["status"] == "warn"

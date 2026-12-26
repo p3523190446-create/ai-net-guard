@@ -185,8 +185,14 @@ def test_clash_manager_compile_backup_rollback_and_exports(tmp_path: Path):
         )
         assert res["ok"] is True
         assert load_allowed_nodes(cfg.allowed_nodes_file) == ["🇸🇬 新加坡 · 优化 · AnyTLS"]
-        assert "campus.edu.cn" in override_js.read_text(encoding="utf-8")
-        assert "huggingface.co" in (clash_dir / "profiles" / "Script.js").read_text(encoding="utf-8")
+        repo_js_text = override_js.read_text(encoding="utf-8")
+        clash_js_text = (clash_dir / "profiles" / "Script.js").read_text(encoding="utf-8")
+        assert "campus.edu.cn" in repo_js_text
+        assert "huggingface.co" in clash_js_text
+        # Local managed_parent_groups MUST be injected ONLY into Clash Verge Script.js, NEVER into repo template
+        assert "🌐 节点选择" not in repo_js_text
+        assert "🌐 节点选择" in clash_js_text
+        assert mgr.get_profiles_overview()["scripts_in_sync"] is True
 
         # Exports check (including sanitized Shadowrocket template)
         sr_public = mgr.export_shadowrocket_conf(include_subscription_url=False)
@@ -251,9 +257,12 @@ def test_import_subscription_url_auto_directs_hostname(tmp_path: Path, monkeypat
         )
     assert res["ok"] is True
     assert res["subscription_direct_host"] == "sub.custom-provider.example"
-    assert "sub.custom-provider.example" in cfg.custom_direct_domains
+    # MUST NOT persist subscription hostname into config.custom_direct_domains (prevents leaking into public exports)
+    assert "sub.custom-provider.example" not in cfg.custom_direct_domains
     compiled = yaml.safe_load((clash_dir / "clash-verge.yaml").read_text(encoding="utf-8"))
     assert "DOMAIN,sub.custom-provider.example,DIRECT" in compiled["rules"]
+    assert "sub.custom-provider.example" not in mgr.export_shadowrocket_conf(include_subscription_url=False)
+    assert "DOMAIN,sub.custom-provider.example,DIRECT" in mgr.export_shadowrocket_conf(include_subscription_url=True)
 
 
 def test_monitor_reset_anti_ban_and_quarantine(tmp_path: Path, monkeypatch):

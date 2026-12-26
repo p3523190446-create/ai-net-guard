@@ -1819,9 +1819,9 @@
             <span>${
               typeof slot.burn_rate_pct_per_hour === 'number'
                 ? (slot.burn_rate_pct_per_hour > 0
-                    ? `燃速 ${slot.burn_rate_pct_per_hour.toFixed(1)}%/h${slot.eta_to_zero_display ? ' · 约 ' + slot.eta_to_zero_display + ' 耗尽' : ''}`
+                    ? `燃速 ${slot.burn_rate_pct_per_hour.toFixed(1)}%/h${slot.eta_to_zero_display ? ' · 约 ' + escapeHtml(slot.eta_to_zero_display) + ' 耗尽' : ''}`
                     : '近期无消耗')
-                : `采样积累中 (${slot.sample_count || 1} 点)`
+                : (pct <= 0 ? '已耗尽，等待重置' : `采样积累中 (${escapeHtml(Number(slot.sample_count || 1))} 点)`)
             }</span>
           </div>
         </div>`;
@@ -2001,15 +2001,15 @@
           </div>
         </div>
         <div class="diag-pills">
-          <span class="badge ${(eb.tls_bad_record_mac || 0) > 0 ? 'warn' : 'info'}">TLS MAC: ${eb.tls_bad_record_mac || 0}</span>
-          <span class="badge ${eofTotal > 0 ? 'warn' : 'info'}">EOF/断连: ${eofTotal}</span>
-          <span class="badge ${(ls.oauth_error_count || 0) > 0 ? 'warn' : 'info'}">OAuth: ${ls.oauth_error_count || 0}</span>
-          <span class="badge ${(ls.cn_hit_count || 0) > 0 ? 'fail' : 'info'}">CN 判区: ${ls.cn_hit_count || 0}</span>
-          <span class="badge ${(ls.stream_idle_timeout_count || 0) > 0 ? 'fail' : 'info'}">Idle Timeout: ${ls.stream_idle_timeout_count || 0}</span>
-          <span class="badge info">重启续跑: ${ls.resumed_conversations_events || 0}</span>
+          <span class="badge ${Number(eb.tls_bad_record_mac || 0) > 0 ? 'warn' : 'info'}">TLS MAC: ${Number(eb.tls_bad_record_mac || 0)}</span>
+          <span class="badge ${Number(eofTotal || 0) > 0 ? 'warn' : 'info'}">EOF/断连: ${Number(eofTotal || 0)}</span>
+          <span class="badge ${Number(ls.oauth_error_count || 0) > 0 ? 'warn' : 'info'}">OAuth: ${Number(ls.oauth_error_count || 0)}</span>
+          <span class="badge ${Number(ls.cn_hit_count || 0) > 0 ? 'fail' : 'info'}">CN 判区: ${Number(ls.cn_hit_count || 0)}</span>
+          <span class="badge ${Number(ls.stream_idle_timeout_count || 0) > 0 ? 'fail' : 'info'}">Idle Timeout: ${Number(ls.stream_idle_timeout_count || 0)}</span>
+          <span class="badge info">重启续跑: ${Number(ls.resumed_conversations_events || 0)}</span>
         </div>
         <div class="diag-action-box ${actionCls}">
-          <div style="flex:1;min-width:0;">${escapeHtml(d.recommended_action || '')}</div>
+          <div style="flex:1 1 220px;min-width:0;">${escapeHtml(d.recommended_action || '')}</div>
           <div>${actionControl}</div>
         </div>`;
     }

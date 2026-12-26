@@ -505,3 +505,5 @@ def test_diagnose_antigravity_all_five_layers_including_layer4_media_bloat(tmp_p
     assert d_l4_idle["diagnosis_layer"] == "layer4_media_bloat"
     assert d_l4_idle["log_summary"]["stream_idle_timeout_count"] == 1
     assert d_l4_idle["log_summary"]["error_breakdown"]["stream_idle_timeout"] == 1
+    assert "stream idle timeout" in d_l4_idle["recommended_action"]
+    assert "单连接上传量过大" not in d_l4_idle["recommended_action"]

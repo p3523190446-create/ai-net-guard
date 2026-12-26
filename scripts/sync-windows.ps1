@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  一键同步 AI NetGuard v3.0 三端统一规则与白名单到 Windows Clash Verge Rev 与本地 AI NetGuard。
+  一键同步 AI NetGuard v3.1.0 三端统一规则与白名单到 Windows Clash Verge Rev 与本地 AI NetGuard。
 .USAGE
   git pull
   powershell -ExecutionPolicy Bypass -File .\scripts\sync-windows.ps1
@@ -39,11 +39,15 @@ if (Test-Path $ClashProfilesDir) {
 $CfgPath = Join-Path $CfgDir "config.json"
 if (Test-Path $CfgPath) {
   $CfgObj = Get-Content $CfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-  $CfgObj | Add-Member -NotePropertyName "allowed_nodes_file" -NotePropertyValue $WhitelistSrc -Force
-  $CfgObj | Add-Member -NotePropertyName "strict_whitelist" -NotePropertyValue $true -Force
-  $CfgJson = $CfgObj | ConvertTo-Json -Depth 10
-  [System.IO.File]::WriteAllText($CfgPath, $CfgJson + "`n", (New-Object System.Text.UTF8Encoding($false)))
-  Write-Host "[OK] 已更新白名单路径 -> $WhitelistSrc" -ForegroundColor Green
+  if (-not $CfgObj.allowed_nodes_file -or -not (Test-Path $CfgObj.allowed_nodes_file)) {
+    $CfgObj | Add-Member -NotePropertyName "allowed_nodes_file" -NotePropertyValue $WhitelistSrc -Force
+    $CfgObj | Add-Member -NotePropertyName "strict_whitelist" -NotePropertyValue $true -Force
+    $CfgJson = $CfgObj | ConvertTo-Json -Depth 10
+    [System.IO.File]::WriteAllText($CfgPath, $CfgJson + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "[OK] 已更新白名单路径 -> $WhitelistSrc" -ForegroundColor Green
+  } else {
+    Write-Host "[INFO] 保留已有白名单路径 -> $($CfgObj.allowed_nodes_file)" -ForegroundColor Cyan
+  }
 } else {
   Write-Warning "未找到 $CfgPath（首次启动 ai-net 时会自动使用新默认路径）"
 }

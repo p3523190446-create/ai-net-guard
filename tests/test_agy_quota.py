@@ -51,6 +51,13 @@ REAL_TSV_SAMPLE = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_agy_quota_dirs(tmp_path: Path, monkeypatch) -> None:
+    """Guarantee no test in this module can ever read/write live user config or state files."""
+    monkeypatch.setenv("AI_NET_GUARD_CONFIG_DIR", str(tmp_path / "isolated_cfg"))
+    monkeypatch.setenv("AI_NET_GUARD_STATE_DIR", str(tmp_path / "isolated_state"))
+
+
 def _write_exec_script(path: Path, body: str) -> Path:
     path.write_text(body, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
@@ -233,7 +240,7 @@ def test_fetch_agy_quota_timeout_cleans_process_group(tmp_path: Path) -> None:
     assert not _pid_alive(child_pid)
 
 
-def test_quota_cache_ttl_hit_refresh_and_bin_invalidation(monkeypatch) -> None:
+def test_quota_cache_ttl_hit_refresh_and_bin_invalidation(tmp_path: Path, monkeypatch) -> None:
     calls = 0
 
     def fake_fetch(agy_bin: str = "", timeout_sec: float = 12.0) -> dict:
@@ -253,7 +260,7 @@ def test_quota_cache_ttl_hit_refresh_and_bin_invalidation(monkeypatch) -> None:
         }
 
     monkeypatch.setattr("ai_net_guard.agy_quota.fetch_agy_quota", fake_fetch)
-    cache = AgyQuotaCache(ttl_sec=15.0, timeout_sec=5.0)
+    cache = AgyQuotaCache(ttl_sec=15.0, timeout_sec=5.0, history_path=tmp_path / "qh.jsonl")
 
     r1 = cache.get(agy_bin="/bin/a")
     assert r1["cached"] is False
@@ -277,7 +284,7 @@ def test_quota_cache_ttl_hit_refresh_and_bin_invalidation(monkeypatch) -> None:
     assert calls == 3
 
 
-def test_quota_cache_negative_caching_ttl_and_refresh_bypass(monkeypatch) -> None:
+def test_quota_cache_negative_caching_ttl_and_refresh_bypass(tmp_path: Path, monkeypatch) -> None:
     seq = [
         {"ok": False, "status": "timeout", "error": "timeout", "gemini": {}, "claude_gpt": {}, "items": [], "min_remaining_pct": None, "raw_lines": []},
         {"ok": True, "status": "ok", "error": "", "gemini": {}, "claude_gpt": {}, "items": [{"remaining_pct": 50}], "min_remaining_pct": 50, "raw_lines": []},
@@ -291,7 +298,7 @@ def test_quota_cache_negative_caching_ttl_and_refresh_bypass(monkeypatch) -> Non
         return res
 
     monkeypatch.setattr("ai_net_guard.agy_quota.fetch_agy_quota", fake_fetch)
-    cache = AgyQuotaCache(ttl_sec=15.0, error_ttl_sec=5.0)
+    cache = AgyQuotaCache(ttl_sec=15.0, error_ttl_sec=5.0, history_path=tmp_path / "qh1.jsonl")
 
     first = cache.get()
     assert first["ok"] is False
@@ -320,7 +327,7 @@ def test_quota_cache_negative_caching_ttl_and_refresh_bypass(monkeypatch) -> Non
 
     # Also verify expiry after short error_ttl_sec
     calls = 0
-    short_cache = AgyQuotaCache(ttl_sec=15.0, error_ttl_sec=0.05)
+    short_cache = AgyQuotaCache(ttl_sec=15.0, error_ttl_sec=0.05, history_path=tmp_path / "qh2.jsonl")
     assert short_cache.get()["ok"] is False
     assert short_cache.get()["cached"] is True
     time.sleep(0.08)
@@ -330,7 +337,7 @@ def test_quota_cache_negative_caching_ttl_and_refresh_bypass(monkeypatch) -> Non
     assert calls == 2
 
 
-def test_quota_cache_coalesces_concurrent_cold_misses(monkeypatch) -> None:
+def test_quota_cache_coalesces_concurrent_cold_misses(tmp_path: Path, monkeypatch) -> None:
     calls = 0
     call_lock = threading.Lock()
 
@@ -354,7 +361,7 @@ def test_quota_cache_coalesces_concurrent_cold_misses(monkeypatch) -> None:
         }
 
     monkeypatch.setattr("ai_net_guard.agy_quota.fetch_agy_quota", slow_fetch)
-    cache = AgyQuotaCache(ttl_sec=15.0)
+    cache = AgyQuotaCache(ttl_sec=15.0, history_path=tmp_path / "qh.jsonl")
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = [fut.result() for fut in [pool.submit(cache.get) for _ in range(8)]]
 
@@ -777,3 +784,33 @@ def test_quota_cache_peek_and_api_returns_bottleneck_fields(tmp_path: Path, monk
     peeked = cache.peek()
     assert peeked is not None
     assert peeked["cached"] is True
+    # Cold-start first fetch must NOT double-count itself as 2 samples
+    assert res["gemini"]["five_hour"]["sample_count"] == 1
+    assert res["claude_gpt"]["five_hour"]["sample_count"] == 1
+
+
+def test_quota_edge_cases_none_pct_slots_and_zero_pct_exhausted_summary() -> None:
+    import datetime as dt
+
+    now = dt.datetime(2026, 12, 27, 3, 0, 0, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+    # Dict slots with remaining_pct=None must NOT raise AssertionError
+    malformed = {
+        "ok": True,
+        "gemini": {
+            "label": "Gemini Models",
+            "weekly": {"remaining_pct": None, "reset_at": "", "reset_display": ""},
+            "five_hour": {"remaining_pct": None, "reset_at": "", "reset_display": ""},
+        },
+        "claude_gpt": {
+            "label": "Claude and GPT models",
+            "weekly": {"remaining_pct": 80, "reset_at": "2027-01-01 10:00 CST", "reset_display": "2027-01-01 10:00 CST"},
+            "five_hour": {"remaining_pct": 0, "reset_at": "2026-12-27 04:00 CST", "reset_display": "2026-12-27 04:00 CST"},
+        },
+        "items": [],
+        "min_remaining_pct": 0,
+    }
+    enriched = enrich_quota_analysis(malformed, history=[], now_dt=now)
+    assert enriched["gemini"]["bottleneck"]["binding_window"] == "unknown"
+    assert enriched["claude_gpt"]["bottleneck"]["binding_window"] == "five_hour"
+    assert enriched["claude_gpt"]["bottleneck"]["severity"] == "critical"
+    assert "已耗尽，等待重置" in enriched["claude_gpt"]["bottleneck"]["summary"]

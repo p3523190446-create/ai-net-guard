@@ -332,12 +332,12 @@ def _compute_bucket_metrics(
             reset_in_sec = delta_sec
             reset_in_display = format_duration_short(delta_sec)
 
-    # Walk backward from newest history samples within [now - max_window_sec, now),
+    # Walk backward from newest history samples within [now - max_window_sec, now - 1s),
     # stopping immediately at any reset_at change or upward quota jump (window reset).
     rev_segment: list[tuple[float, float]] = [(now_epoch, cur_pct)]
     for item in reversed(history):
         h_ts = float(item.get("ts", 0.0))
-        if h_ts >= now_epoch - 1e-6:
+        if h_ts >= now_epoch - 1.0:
             continue
         if (now_epoch - h_ts) > max_window_sec:
             break
@@ -396,6 +396,9 @@ def _compute_bucket_metrics(
 def _describe_burn_tail(slot: dict[str, Any] | None) -> str:
     if not isinstance(slot, dict):
         return ""
+    pct_raw = slot.get("remaining_pct")
+    if pct_raw is not None and float(pct_raw) <= 0.0:
+        return "已耗尽，等待重置"
     rate = slot.get("burn_rate_pct_per_hour")
     sample_count = int(slot.get("sample_count") or 1)
     if rate is None:
@@ -413,15 +416,15 @@ def _describe_burn_tail(slot: dict[str, Any] | None) -> str:
 def _compute_family_bottleneck(family_data: dict[str, Any]) -> dict[str, Any]:
     fh = family_data.get("five_hour")
     wk = family_data.get("weekly")
-    if not isinstance(fh, dict) and not isinstance(wk, dict):
+    fh_pct = float(fh["remaining_pct"]) if isinstance(fh, dict) and fh.get("remaining_pct") is not None else None
+    wk_pct = float(wk["remaining_pct"]) if isinstance(wk, dict) and wk.get("remaining_pct") is not None else None
+    if fh_pct is None and wk_pct is None:
         return {
             "binding_window": "unknown",
             "severity": "ok",
             "summary": "暂无该模型家族额度数据",
         }
 
-    fh_pct = float(fh["remaining_pct"]) if isinstance(fh, dict) and fh.get("remaining_pct") is not None else None
-    wk_pct = float(wk["remaining_pct"]) if isinstance(wk, dict) and wk.get("remaining_pct") is not None else None
     fh_cap = bool(fh.get("will_cap_before_reset")) if isinstance(fh, dict) else False
     wk_cap = bool(wk.get("will_cap_before_reset")) if isinstance(wk, dict) else False
 
@@ -827,8 +830,10 @@ class AgyQuotaCache:
 
             fresh = fetch_agy_quota(agy_bin=clean_bin, timeout_sec=self.timeout_sec)
             if fresh.get("ok"):
-                hist = append_quota_history(fresh, history_path=self._history_path)
-                fresh = enrich_quota_analysis(fresh, history=hist)
+                now_dt = datetime.datetime.now().astimezone()
+                now_epoch = now_dt.timestamp()
+                hist = append_quota_history(fresh, history_path=self._history_path, now_epoch=now_epoch)
+                fresh = enrich_quota_analysis(fresh, history=hist, now_dt=now_dt)
             effective_ttl = self.ttl_sec if fresh.get("ok") else self.error_ttl_sec
             fresh["cached"] = False
             fresh["cache_ttl_sec"] = effective_ttl

@@ -31,6 +31,10 @@ FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("real_feishu_open_id", re.compile(r"\bou_[0-9a-f]{16,}\b", re.IGNORECASE)),
     ("real_feishu_chat_id", re.compile(r"\boc_[0-9a-f]{16,}\b", re.IGNORECASE)),
     ("real_feishu_app_id", re.compile(r"\bcli_[0-9a-f]{12,}\b", re.IGNORECASE)),
+    (
+        "leaked_personal_isp_ips",
+        re.compile(r"202\.192\.72\.36|119\.145\.71\.239|60\.71\.147\.142|126\.51\.123\.1"),
+    ),
 ]
 
 

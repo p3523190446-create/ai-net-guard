@@ -188,7 +188,9 @@ function main(config, profileName) {
   };
 
   // 3. 统一接管原有顶层分组，并修复自带 http:// 测速告警
+  // <<AI_NET_GUARD_MANAGED_PARENTS_START>>
   const managedParents = new Set(["🤖 AI", "✨ Gemini", "🎬 影音"]);
+  // <<AI_NET_GUARD_MANAGED_PARENTS_END>>
   const customNames = new Set([mainSelectGroup.name, aiFallbackGroup.name, emergencyGroup.name, blockedGroup.name]);
   const existingGroups = Array.isArray(config["proxy-groups"]) ? config["proxy-groups"] : [];
   const filteredGroups = existingGroups

@@ -1042,9 +1042,17 @@ class NetworkMonitor:
                 )
         elif has_media_bloat:
             diagnosis_layer = "layer4_media_bloat"
+            idle_cnt = int(log_summary.get("stream_idle_timeout_count") or 0)
+            if max_cloudcode_upload_bytes >= media_bloat_threshold_bytes:
+                trigger_desc = f"Antigravity 单连接上传量过大（{max_ag_upload_mb:.1f} MB）"
+            else:
+                trigger_desc = (
+                    f"日志检出 {idle_cnt} 次 stream idle timeout"
+                    f"（当前活跃上传 {max_ag_upload_mb:.1f} MB）"
+                )
             recommended_action = (
-                f"检测到 Antigravity 单连接上传量过大（{max_ag_upload_mb:.1f} MB）或 stream idle timeout，"
-                "属于大媒体/上下文膨胀（层 4）；请停止当前巨型媒体会话，改新开干净对话纯文本接力（勿继续死等或强行 /compact）"
+                f"检测到 {trigger_desc}，属于大媒体/上下文膨胀或长静默超时（层 4）；"
+                "请停止当前卡死会话，改新开干净对话纯文本接力（勿继续死等或强行 /compact）"
             )
         elif (
             log_summary["stream_retry_count"] > 0
@@ -1121,7 +1129,7 @@ class NetworkMonitor:
     async def _refresh_quota_background(self) -> None:
         try:
             quota = await asyncio.to_thread(self.get_antigravity_quota, False)
-            self._maybe_alert_quota(quota)
+            await asyncio.to_thread(self._maybe_alert_quota, quota)
         except (OSError, RuntimeError, ValueError):
             return
 
