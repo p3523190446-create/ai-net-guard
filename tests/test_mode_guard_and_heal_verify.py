@@ -32,8 +32,8 @@ def _make_report(*, healthy: bool = True) -> DiagnosticReport:
         proxy_state=ProxyState(effective_proxy_url="http://127.0.0.1:7897", port_listening=True),
         exit_check=ExitCheck(
             reachable=healthy,
-            ip_1="45.207.158.199" if healthy else "",
-            ip_2="45.207.158.199" if healthy else "",
+            ip_1="198.51.100.199" if healthy else "",
+            ip_2="198.51.100.199" if healthy else "",
             loc="TW" if healthy else "",
         ),
         probes=[
@@ -76,7 +76,7 @@ def _make_report(*, healthy: bool = True) -> DiagnosticReport:
         findings=[Finding("ok", "五步全链路全部健康！", "一切正常", "无需操作")]
         if healthy
         else [Finding("critical", "发现后端假死", "端口开着但数据发不出去", "切节点")],
-        domestic_ip=DomesticIpInfo(reachable=True, ip="120.230.109.114"),
+        domestic_ip=DomesticIpInfo(reachable=True, ip="203.0.113.114"),
     )
 
 
@@ -360,8 +360,8 @@ def test_clash_manager_build_runtime_forces_rule_mode(tmp_path: Path) -> None:
                 "proxies": [
                     {"name": "🇸🇬 新加坡 · 优化 · AnyTLS", "type": "anytls", "server": "sg.example.com", "port": 443}
                 ],
-                "proxy-groups": [{"name": "天机 TIANJI", "type": "select", "proxies": ["🇸🇬 新加坡 · 优化 · AnyTLS"]}],
-                "rules": ["MATCH,天机 TIANJI"],
+                "proxy-groups": [{"name": "🌐 节点选择", "type": "select", "proxies": ["🇸🇬 新加坡 · 优化 · AnyTLS"]}],
+                "rules": ["MATCH,🌐 节点选择"],
             },
             allow_unicode=True,
         ),

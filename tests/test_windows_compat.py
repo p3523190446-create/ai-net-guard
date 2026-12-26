@@ -489,3 +489,17 @@ def test_resolve_agy_bin_finds_localappdata_agy_exe(tmp_path: Path, monkeypatch)
     with patch("ai_net_guard.agy_bridge.shutil.which", return_value=None):
         found = agy_bridge.resolve_agy_bin()
     assert found == str(agy_exe)
+
+
+def test_collect_search_dirs_reads_env_search_dirs(tmp_path: Path, monkeypatch) -> None:
+    from ai_net_guard import agy_bridge
+
+    extra_a = tmp_path / "projects_a"
+    extra_b = tmp_path / "projects_b"
+    extra_a.mkdir()
+    extra_b.mkdir()
+    monkeypatch.setenv("AI_NET_GUARD_SEARCH_DIRS", f"{extra_a}{os.pathsep}{extra_b}")
+
+    _cwd, dirs = agy_bridge.collect_search_dirs()
+    assert extra_a.resolve() in dirs
+    assert extra_b.resolve() in dirs

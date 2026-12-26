@@ -1993,7 +1993,10 @@
         actionControl = `<button class="btn sm primary" onclick="triggerAntigravityRecover()">⚡ 一键切换干净 AnyTLS 节点</button>`;
       } else if (d.diagnosis_layer === 'layer3_base_net_or_proxy_cfg') {
         actionCls = 'critical';
-        actionControl = `<button class="btn sm primary" onclick="flushConnections()">🧹 一键清残留连接</button>`;
+        const diagMode = String(d.mihomo_mode || '').toLowerCase();
+        actionControl = (diagMode === 'global' || diagMode === 'direct')
+          ? `<button class="btn sm primary" onclick="switchMihomoMode('rule')">🔄 一键切回 RULE 规则模式</button>`
+          : `<button class="btn sm primary" onclick="flushConnections()">🧹 一键清残留连接</button>`;
       } else if (d.diagnosis_layer === 'layer2_compact_or_zombie') {
         actionCls = 'warn';
         actionControl = `<span class="badge warn">原会话点 Stop → 发「继续」</span>`;

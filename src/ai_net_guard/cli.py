@@ -430,7 +430,11 @@ async def _heal_async() -> int:
     from .mihomo import MihomoClient
 
     cfg = load_config()
-    client = MihomoClient(api_url=cfg.mihomo_api, secret=cfg.mihomo_secret)
+    client = MihomoClient(
+        api_url=cfg.mihomo_api,
+        secret=cfg.mihomo_secret,
+        managed_parents=cfg.managed_parent_groups,
+    )
     ok, msg, _ = await client.test_and_select_best(preferred_group=cfg.mihomo_group)
     print(("✅ " if ok else "⚠️ ") + msg)
     return 0 if ok else 1
@@ -450,7 +454,11 @@ async def _wait_healthy_async(timeout_sec: int, interval_sec: int) -> int:
 
     cfg = load_config()
     deadline = time.monotonic() + timeout_sec
-    client = MihomoClient(api_url=cfg.mihomo_api, secret=cfg.mihomo_secret)
+    client = MihomoClient(
+        api_url=cfg.mihomo_api,
+        secret=cfg.mihomo_secret,
+        managed_parents=cfg.managed_parent_groups,
+    )
     healed_once = False
 
     while True:

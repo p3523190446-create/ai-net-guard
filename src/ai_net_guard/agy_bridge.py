@@ -169,11 +169,14 @@ def collect_search_dirs(extra_dirs: list[str] | None = None) -> tuple[Path, list
         app_data = os.environ.get("APPDATA")
         if app_data:
             candidates.append(Path(app_data) / "Antigravity" / "logs")
-        ai_projects = Path("D:/AI-Projects")
-        if ai_projects.is_dir():
-            candidates.append(ai_projects)
     else:
         candidates.append(home / ".local" / "state")
+
+    env_extra = os.environ.get("AI_NET_GUARD_SEARCH_DIRS", "")
+    if env_extra:
+        for raw_env in env_extra.split(os.pathsep):
+            if raw_env and raw_env.strip():
+                candidates.append(Path(raw_env.strip()).expanduser())
 
     for raw in extra_dirs or []:
         if raw and raw.strip():

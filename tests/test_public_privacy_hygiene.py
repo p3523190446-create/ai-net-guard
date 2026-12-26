@@ -33,8 +33,12 @@ FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("real_feishu_app_id", re.compile(r"\bcli_[0-9a-f]{12,}\b", re.IGNORECASE)),
     (
         "leaked_personal_isp_ips",
-        re.compile(r"202\.192\.72\.36|119\.145\.71\.239|60\.71\.147\.142|126\.51\.123\.1"),
+        re.compile(
+            r"202\.192\.72\.36|119\.145\.71\.239|60\.71\.147\.142|126\.51\.123\.1"
+            r"|45\.207\.158\.199|120\.230\.109\.114"
+        ),
     ),
+    ("hardcoded_personal_win_drive_path", re.compile(r"D:[/\\]AI-" + r"Projects", re.IGNORECASE)),
 ]
 
 
