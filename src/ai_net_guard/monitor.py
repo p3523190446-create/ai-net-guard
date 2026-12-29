@@ -18,6 +18,14 @@ from typing import Any
 from . import __version__
 from .agy_quota import AgyQuotaCache
 from .antigravity_watchdog import AntigravityWatchdog
+from .captive_guard import (
+    bounce_macos_wifi,
+    flush_macos_dns_cache,
+    is_candidate_captive_lan,
+    is_macos_display_awake,
+    open_url_background,
+    probe_non_apple_captive_portal,
+)
 from .config import (
     AppConfig,
     get_cn_blocked_nodes_path,
@@ -124,7 +132,12 @@ def _set_macos_launchctl_proxy_env(enabled: bool, host: str = "127.0.0.1", port:
     if sys.platform != "darwin":
         return
     proxy_url = f"http://{host}:{port}"
-    no_proxy = "localhost,127.0.0.1,::1,.local,.lan"
+    no_proxy = (
+        "localhost,127.0.0.1,::1,.local,.lan,"
+        "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,"
+        "captive.apple.com,netcts.cdn-apple.com,"
+        "neverssl.com,www.msftconnecttest.com,detectportal.firefox.com"
+    )
     pairs = [
         ("HTTP_PROXY", proxy_url),
         ("HTTPS_PROXY", proxy_url),
@@ -227,6 +240,10 @@ class NetworkMonitor:
         self.consecutive_failures: int = 0
         self.cn_blocked_nodes: set[str] = self._load_cn_blocked_nodes()
         self._was_domestic_offline: bool = False
+        self._domestic_offline_streak: int = 0
+        self._captive_last_soft_mono: float = 0.0
+        self._captive_last_bounce_mono: float = 0.0
+        self._captive_last_portal_mono: float = 0.0
         self._stream_bad_families: dict[str, float] = {}
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -635,6 +652,84 @@ class NetworkMonitor:
                 self._record_ip_snapshot(report)
             return {"ok": ok, "mode": clean_mode, "message": msg}
 
+    async def _handle_lan_ghost_online(
+        self,
+        report: DiagnosticReport,
+        client: MihomoClient,
+        mihomo_status: MihomoStatus,
+    ) -> None:
+        """Silently detect & recover LAN ghost-online / captive portal hijacks."""
+        if not is_candidate_captive_lan(report.local_network):
+            return
+
+        now = time.monotonic()
+        if self._domestic_offline_streak >= 1 and (now - self._captive_last_soft_mono) >= 180.0:
+            self._captive_last_soft_mono = now
+            await asyncio.to_thread(flush_macos_dns_cache)
+            if mihomo_status.connected:
+                await client.close_all_connections()
+
+        if self._domestic_offline_streak < 2:
+            return
+
+        if not await asyncio.to_thread(is_macos_display_awake):
+            return
+
+        probe = await probe_non_apple_captive_portal()
+        if probe.state == "online":
+            return
+
+        if probe.state == "captive_redirect":
+            if (now - self._captive_last_portal_mono) >= 600.0:
+                self._captive_last_portal_mono = now
+                target = probe.redirect_url or probe.probe_url or "http://neverssl.com/"
+                await asyncio.to_thread(open_url_background, target)
+                self._add_event(
+                    "warn",
+                    f"检测到局域网假在线且需要网页认证（系统探测漏报），已在后台打开认证页：{target}",
+                )
+                self._notify_with_cooldown(
+                    "captive_portal",
+                    "需要重新完成网络认证",
+                    "已检测到认证跳转并在后台打开登录页",
+                    cooldown_sec=600,
+                )
+            return
+
+        if probe.state == "blocked_or_zombie" and (now - self._captive_last_bounce_mono) >= 600.0:
+            self._captive_last_bounce_mono = now
+            iface = report.local_network.interface or "en0"
+            self._add_event(
+                "warn",
+                f"检测到局域网假在线（网关可达但外网不通），正在后台静默重连 {iface}",
+            )
+            ok, msg = await bounce_macos_wifi(interface=iface, off_seconds=10.0)
+            if not ok:
+                self._add_event("info", f"跳过自动重连 Wi-Fi：{msg}")
+                return
+
+            await asyncio.to_thread(flush_macos_dns_cache)
+            if mihomo_status.connected:
+                await client.close_all_connections()
+            self.ag_watchdog.suppress_after_flush(grace_sec=20.0)
+
+            post = await probe_non_apple_captive_portal()
+            if post.state == "online":
+                self._add_event("ok", "局域网假在线静默重连后已恢复外网连通")
+            elif post.state == "captive_redirect":
+                self._captive_last_portal_mono = now
+                target = post.redirect_url or post.probe_url or "http://neverssl.com/"
+                await asyncio.to_thread(open_url_background, target)
+                self._add_event("warn", f"重连后已触发认证跳转，已在后台打开登录页：{target}")
+                self._notify_with_cooldown(
+                    "captive_portal",
+                    "需要重新完成网络认证",
+                    "已在后台打开登录页，点击完成认证即可",
+                    cooldown_sec=600,
+                )
+            else:
+                self._add_event("warn", "静默重连后外网仍被网关拦截，等待会话老化或稍后重试")
+
     async def check_once(self, trigger_auto_heal: bool = True) -> DiagnosticReport:
         async with self._lock:
             client = self._mihomo_client()
@@ -691,15 +786,20 @@ class NetworkMonitor:
                 is_critical_issue = False
                 self.consecutive_failures = 0
                 self._was_domestic_offline = True
+                self._domestic_offline_streak += 1
                 self._add_event("info", "本机基础网络/国内直连不通，原地等待，不瞎切代理节点")
+                if trigger_auto_heal and self.config.auto_heal and not self.config.guard_paused:
+                    await self._handle_lan_ghost_online(report, client, mihomo_status)
             elif not proxy_active:
                 is_critical_issue = False
                 self.consecutive_failures = 0
+                self._domestic_offline_streak = 0
                 last_msg = self.events[0]["message"] if self.events else ""
                 off_msg = "系统代理未开启或代理端口未监听，原地等待，不计入节点故障"
                 if last_msg != off_msg:
                     self._add_event("info", off_msg)
             else:
+                self._domestic_offline_streak = 0
                 if self._was_domestic_offline:
                     self._was_domestic_offline = False
                     if mihomo_status.connected:
