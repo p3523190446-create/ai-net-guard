@@ -507,3 +507,139 @@ def test_diagnose_antigravity_all_five_layers_including_layer4_media_bloat(tmp_p
     assert d_l4_idle["log_summary"]["error_breakdown"]["stream_idle_timeout"] == 1
     assert "stream idle timeout" in d_l4_idle["recommended_action"]
     assert "单连接上传量过大" not in d_l4_idle["recommended_action"]
+
+
+def test_remote_plugin_watch_idle_timeout_is_ignored(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_NET_GUARD_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("AI_NET_GUARD_STATE_DIR", str(tmp_path / "state"))
+
+    log_file = tmp_path / "language_server.log"
+    noise_log = (
+        "W0101 21:27:44.724718 696 remote_plugin_watch.go:316] "
+        "Remote plugin watch: stream ended: stream idle timeout (1m30s): context deadline exceeded\n"
+        "W0101 21:42:22.598485 696 remote_plugin_watch.go:316] "
+        "Remote plugin watch: stream ended: unexpected EOF\n"
+    )
+    log_file.write_text(noise_log, encoding="utf-8")
+
+    fake_mihomo = MihomoStatus(
+        connected=True,
+        api_url="http://127.0.0.1:9097",
+        active_group="🎯 出海总控",
+        current_node="🇯🇵 东京 · 19 · AnyTLS",
+        group_nodes=["🇯🇵 东京 · 19 · AnyTLS"],
+    )
+    cfg = AppConfig(ag_log_path=str(log_file), ag_watchdog_enabled=False, mihomo_group="🎯 出海总控")
+    mon = NetworkMonitor(config=cfg)
+    mon.latest_report = _healthy_report()
+    with (
+        patch("ai_net_guard.mihomo.MihomoClient.get_status", AsyncMock(return_value=fake_mihomo)),
+        patch(
+            "ai_net_guard.mihomo.MihomoClient.fetch_proxies_map",
+            AsyncMock(return_value={"🇯🇵 东京 · 19 · AnyTLS": {"type": "AnyTLS"}}),
+        ),
+        patch("ai_net_guard.mihomo.MihomoClient.get_connections", AsyncMock(return_value=[])),
+    ):
+        diag = asyncio.run(mon.diagnose_antigravity())
+
+    assert diag["diagnosis_layer"] == "ok"
+    assert diag["log_summary"]["stream_idle_timeout_count"] == 0
+    assert diag["log_summary"]["stream_retry_count"] == 0
+
+
+def test_inspect_recent_log_age_window_filters_stale_errors(tmp_path: Path) -> None:
+    log_file = tmp_path / "language_server.log"
+    stale_oauth = (
+        'E0101 20:10:00.000000 90 server.go:11845] Failed to get OAuth token: failed to compute token: '
+        'Post "https://oauth2.googleapis.com/token": EOF\n'
+    ) * 4
+    recent_ok = (
+        "I0101 22:50:00.000000 100 http_helpers.go:850] "
+        "URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\n"
+    )
+    log_file.write_text(stale_oauth + recent_ok, encoding="utf-8")
+
+    wd = AntigravityWatchdog(log_path=log_file, seek_to_end=False)
+    # Without max_age_sec (backward compatible), stale errors are still returned.
+    assert wd.inspect_recent_log(max_lines=500)["oauth_error_count"] == 4
+    # With 15-minute window relative to latest log activity, stale errors are filtered out.
+    assert wd.inspect_recent_log(max_lines=500, max_age_sec=900)["oauth_error_count"] == 0
+
+    recent_oauth = (
+        'E0101 22:48:00.000000 90 server.go:11845] Failed to get OAuth token: failed to compute token: '
+        'Post "https://oauth2.googleapis.com/token": EOF\n'
+    ) * 4
+    log_file.write_text(recent_oauth + recent_ok, encoding="utf-8")
+    assert wd.inspect_recent_log(max_lines=500, max_age_sec=900)["oauth_error_count"] == 4
+
+
+def test_flush_connections_clears_diag_red_state_and_suppresses_grace_eofs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("AI_NET_GUARD_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("AI_NET_GUARD_STATE_DIR", str(tmp_path / "state"))
+
+    log_file = tmp_path / "language_server.log"
+    recent_oauth = (
+        'E0101 22:48:00.000000 90 server.go:11845] Failed to get OAuth token: failed to compute token: '
+        'Post "https://oauth2.googleapis.com/token": EOF\n'
+    ) * 4
+    log_file.write_text(recent_oauth, encoding="utf-8")
+
+    fake_mihomo = MihomoStatus(
+        connected=True,
+        api_url="http://127.0.0.1:9097",
+        active_group="🎯 出海总控",
+        current_node="🇯🇵 东京 · 19 · AnyTLS",
+        group_nodes=["🇯🇵 东京 · 19 · AnyTLS"],
+    )
+    cfg = AppConfig(ag_log_path=str(log_file), ag_watchdog_enabled=False, mihomo_group="🎯 出海总控")
+    with (
+        patch("ai_net_guard.mihomo.MihomoClient.get_status", AsyncMock(return_value=fake_mihomo)),
+        patch(
+            "ai_net_guard.mihomo.MihomoClient.fetch_proxies_map",
+            AsyncMock(return_value={"🇯🇵 东京 · 19 · AnyTLS": {"type": "AnyTLS"}}),
+        ),
+        patch("ai_net_guard.mihomo.MihomoClient.get_connections", AsyncMock(return_value=[])),
+        patch("ai_net_guard.mihomo.MihomoClient.close_all_connections", AsyncMock(return_value=True)),
+    ):
+        app = create_app(config=cfg, start_monitor=False)
+        app.state.monitor.latest_report = _healthy_report()
+        with TestClient(app) as tc:
+            d_before = tc.get("/api/antigravity/diagnose").json()
+            assert d_before["diagnosis_layer"] == "layer3_base_net_or_proxy_cfg"
+            assert d_before["log_summary"]["oauth_error_count"] == 4
+
+            fl = tc.post("/api/antigravity/flush-connections", json={"reason": "clear-red"})
+            assert fl.status_code == 200
+            assert fl.json()["result"]["ok"] is True
+
+            # Append self-inflicted EOF during the 20s grace window
+            with log_file.open("a", encoding="utf-8") as fh:
+                fh.write(RETRY_EOF_LINE)
+
+            d_during = tc.get("/api/antigravity/diagnose").json()
+            assert d_during["diagnosis_layer"] == "ok"
+            assert d_during["log_summary"]["oauth_error_count"] == 0
+            assert d_during["log_summary"]["stream_retry_count"] == 0
+
+            # After grace window expires, brand-new errors are detected again
+            app.state.monitor.ag_watchdog._suppress_until_mono = 0.0
+            with log_file.open("a", encoding="utf-8") as fh:
+                fh.write(RETRY_EOF_LINE)
+
+            d_after = tc.get("/api/antigravity/diagnose").json()
+            assert d_after["diagnosis_layer"] == "layer1_proxy_stream"
+            assert d_after["log_summary"]["stream_retry_count"] == 1
+
+
+def test_frontend_flush_refreshes_antigravity_diagnose() -> None:
+    html = (Path(__file__).resolve().parents[1] / "src" / "ai_net_guard" / "static" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    flush_block = html.split("async function flushConnections()", 1)[1].split("async function toggleGuardPower()", 1)[0]
+    assert "runAntigravityDiagnose(false)" in flush_block
+    recover_block = html.split("async function triggerAntigravityRecover()", 1)[1].split("    }\n\n", 1)[0]
+    assert "runAntigravityDiagnose(false)" in recover_block
+    mode_block = html.split("async function switchMihomoMode(mode)", 1)[1].split("async function switchNode(", 1)[0]
+    assert "runAntigravityDiagnose(false)" in mode_block

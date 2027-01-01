@@ -1679,6 +1679,7 @@
       });
       const data = await res.json();
       if (data.snapshot) render(data.snapshot);
+      await runAntigravityDiagnose(false);
       showToast(data.result?.message || '模式切换完成');
     }
 
@@ -2280,6 +2281,7 @@
         });
         const data = await res.json();
         if (data.snapshot) render(data.snapshot);
+        await runAntigravityDiagnose(false);
         showToast(data.result?.message || '已触发 Antigravity 节点恢复');
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = '⚡ 立即帮 Antigravity 换节点'; }
@@ -2546,13 +2548,18 @@
     }
 
     async function flushConnections() {
-      const res = await fetch('/api/antigravity/flush-connections', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: '网页手动清理半开连接' })
-      });
-      const data = await res.json();
-      if (data.snapshot) render(data.snapshot);
-      showToast(data.result?.message || '已清理残留连接');
+      try {
+        const res = await fetch('/api/antigravity/flush-connections', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: '网页手动清理半开连接' })
+        });
+        const data = await res.json();
+        if (data.snapshot) render(data.snapshot);
+        await runAntigravityDiagnose(false);
+        showToast(data.result?.message || '已清理残留连接');
+      } catch (e) {
+        showToast('清理失败：' + e.message);
+      }
     }
 
     async function toggleGuardPower() {

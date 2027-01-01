@@ -54,6 +54,50 @@ STREAM_IDLE_TIMEOUT_RE = re.compile(
     r"stream\s+idle\s+timeout(?:\s*\([^)]*\))?",
     re.IGNORECASE,
 )
+REMOTE_PLUGIN_WATCH_RE = re.compile(
+    r"remote_plugin_watch\.go|Remote\s+plugin\s+watch:",
+    re.IGNORECASE,
+)
+GLOG_TS_RE = re.compile(r"\b[IWEF](\d{2})(\d{2})\s+(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?\b")
+GO_STD_TS_RE = re.compile(r"\b(\d{4})/(\d{2})/(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\b")
+
+
+def _parse_log_line_ts(line: str, ref_dt: datetime.datetime) -> datetime.datetime | None:
+    """Parse Go standard or glog-style timestamp from a log line."""
+    m_std = GO_STD_TS_RE.search(line)
+    if m_std:
+        try:
+            return datetime.datetime(
+                int(m_std.group(1)),
+                int(m_std.group(2)),
+                int(m_std.group(3)),
+                int(m_std.group(4)),
+                int(m_std.group(5)),
+                int(m_std.group(6)),
+            )
+        except ValueError:
+            return None
+
+    m_glog = GLOG_TS_RE.search(line)
+    if m_glog:
+        month, day, hour, minute, second = (int(m_glog.group(i)) for i in range(1, 6))
+        try:
+            dt = datetime.datetime(ref_dt.year, month, day, hour, minute, second)
+        except ValueError:
+            return None
+        if (dt - ref_dt).days > 2:
+            try:
+                dt = dt.replace(year=ref_dt.year - 1)
+            except ValueError:
+                return None
+        elif (ref_dt - dt).days > 300:
+            try:
+                dt = dt.replace(year=ref_dt.year + 1)
+            except ValueError:
+                return None
+        return dt
+
+    return None
 
 
 def _classify_stream_error(detail: str) -> str:
@@ -108,6 +152,8 @@ class AntigravityWatchdog:
 
         self._offset: int = 0
         self._inode: int | None = None
+        self._diag_baseline_offset: int = 0
+        self._diag_baseline_inode: int | None = None
         self._eof_events: deque[tuple[float, str]] = deque()
         self._cn_events: deque[tuple[float, str]] = deque()
         self._last_heal_mono: float | None = None
@@ -163,6 +209,8 @@ class AntigravityWatchdog:
                 self.log_path = new_path
                 self._offset = 0
                 self._inode = None
+                self._diag_baseline_offset = 0
+                self._diag_baseline_inode = None
                 self._init_cursor(seek_to_end=True)
 
     def _prune_window(self, now: float) -> None:
@@ -289,11 +337,23 @@ class AntigravityWatchdog:
             "status": self.status_dict(now_mono=now),
         }
 
+    def reset_diag_baseline(self) -> None:
+        """Advance diagnostic read baseline to current EOF so resolved errors stop alarming."""
+        try:
+            st = self.log_path.stat()
+        except OSError:
+            self._diag_baseline_offset = 0
+            self._diag_baseline_inode = None
+            return
+        self._diag_baseline_inode = st.st_ino
+        self._diag_baseline_offset = st.st_size
+
     def suppress_after_flush(self, grace_sec: float = 20.0, now_mono: float | None = None) -> None:
         """Ignore EOF bursts caused directly by closing Clash connections during a flush/switch."""
         now = time.monotonic() if now_mono is None else float(now_mono)
         self._suppress_until_mono = max(self._suppress_until_mono, now + max(1.0, float(grace_sec)))
         self._eof_events.clear()
+        self.reset_diag_baseline()
 
     def mark_healed(
         self,
@@ -312,6 +372,7 @@ class AntigravityWatchdog:
         self.last_heal_result = f"{prefix}: {message}{suffix}"
         if ok:
             self.total_heals += 1
+            self.reset_diag_baseline()
         self._eof_events.clear()
         self._cn_events.clear()
 
@@ -360,7 +421,12 @@ class AntigravityWatchdog:
             "total_heals": self.total_heals,
         }
 
-    def inspect_recent_log(self, max_lines: int = 500) -> dict[str, Any]:
+    def inspect_recent_log(
+        self,
+        max_lines: int = 500,
+        max_age_sec: int | None = None,
+        now_mono: float | None = None,
+    ) -> dict[str, Any]:
         """Read-only tail inspection of language_server.log without mutating poll offset."""
         breakdown: dict[str, int] = {
             "tls_bad_record_mac": 0,
@@ -387,11 +453,38 @@ class AntigravityWatchdog:
             return empty_result
 
         try:
-            size = self.log_path.stat().st_size
-            read_bytes = min(size, 512 * 1024)
+            st = self.log_path.stat()
+            if self._diag_baseline_inode is not None and (
+                st.st_ino != self._diag_baseline_inode or st.st_size < self._diag_baseline_offset
+            ):
+                self._diag_baseline_inode = st.st_ino
+                self._diag_baseline_offset = 0
+
+            now_m = time.monotonic() if now_mono is None else float(now_mono)
+            if now_m < self._suppress_until_mono:
+                self._diag_baseline_inode = st.st_ino
+                self._diag_baseline_offset = st.st_size
+                empty_result["log_exists"] = True
+                return empty_result
+
+            if max_age_sec is not None and max_age_sec > 0 and (time.time() - st.st_mtime) > max_age_sec:
+                empty_result["log_exists"] = True
+                return empty_result
+
+            size = st.st_size
+            tail_start = max(0, size - 512 * 1024)
+            if self._diag_baseline_inode == st.st_ino and self._diag_baseline_offset > 0:
+                start_pos = max(tail_start, self._diag_baseline_offset)
+            else:
+                start_pos = tail_start
+
+            if start_pos >= size:
+                empty_result["log_exists"] = True
+                return empty_result
+
             with self.log_path.open("rb") as fh:
-                if size > read_bytes:
-                    fh.seek(size - read_bytes)
+                if start_pos > 0:
+                    fh.seek(start_pos)
                 raw = fh.read()
         except OSError:
             return empty_result
@@ -399,6 +492,13 @@ class AntigravityWatchdog:
         lines = raw.decode("utf-8", errors="replace").splitlines()
         if max_lines > 0 and len(lines) > max_lines:
             lines = lines[-max_lines:]
+
+        parsed_ts: list[datetime.datetime | None] | None = None
+        latest_ts: datetime.datetime | None = None
+        if max_age_sec is not None and max_age_sec > 0:
+            ref_dt = datetime.datetime.now()
+            parsed_ts = [_parse_log_line_ts(ln, ref_dt) for ln in lines]
+            latest_ts = max((ts for ts in parsed_ts if ts is not None), default=None)
 
         stream_retry_count = 0
         terminal_error_count = 0
@@ -409,7 +509,20 @@ class AntigravityWatchdog:
         samples: list[str] = []
         last_stream_error_line = ""
 
-        for line in lines:
+        for idx, line in enumerate(lines):
+            if (
+                max_age_sec is not None
+                and max_age_sec > 0
+                and latest_ts is not None
+                and parsed_ts is not None
+            ):
+                ts = parsed_ts[idx]
+                if ts is not None and (latest_ts - ts).total_seconds() > max_age_sec:
+                    continue
+
+            if REMOTE_PLUGIN_WATCH_RE.search(line):
+                continue
+
             matched_stream = False
             matched_idle_timeout = bool(STREAM_IDLE_TIMEOUT_RE.search(line))
             if matched_idle_timeout:

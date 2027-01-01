@@ -1219,7 +1219,7 @@ class NetworkMonitor:
             client.fetch_proxies_map(),
             client.get_connections(limit=60),
         )
-        log_summary = self.ag_watchdog.inspect_recent_log(max_lines=500)
+        log_summary = self.ag_watchdog.inspect_recent_log(max_lines=500, max_age_sec=900)
 
         ag_hosts = ("googleapis.com", "antigravity.google", "aicode.googleapis.com")
         ag_connections = [
